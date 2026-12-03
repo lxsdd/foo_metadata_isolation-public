@@ -701,7 +701,7 @@ if([MetadataIsolationWindowLocator]::ReadEditText($detailHwnd) -cne
 }
 $container=$firstPattern.Current.SelectionContainer
 $containerPattern=$container.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
-if(-not $containerPattern.Current.CanSelectMultiple -or $containerPattern.GetCurrentSelection().Count -ne 2){
+if(-not $containerPattern.Current.CanSelectMultiple -or $containerPattern.Current.GetSelection().Count -ne 2){
   throw 'Actual UIA Audit container lost one of its two selected physical rows'
 }
 Write-Host 'PRODUCTION_AUDIT_UIA_MULTISELECTION=PASS'

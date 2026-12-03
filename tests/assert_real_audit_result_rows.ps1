@@ -88,13 +88,13 @@ function Assert-AuditUiaSelection {
   $root=$pattern.Current.SelectionContainer
   $selection=[System.Windows.Automation.SelectionPattern]$root.GetCurrentPattern(
     [System.Windows.Automation.SelectionPattern]::Pattern)
-  $selected=$selection.GetCurrentSelection()
+  $selected=$selection.Current.GetSelection()
   if($selected.Count -ne 1 -or
      ($selected[0].GetRuntimeId() -join ',') -cne ($Row.GetRuntimeId() -join ',')){
     throw 'UIA Selection container returns a different physical result identity'
   }
   $pattern.RemoveFromSelection()
-  if($pattern.Current.IsSelected -or $selection.GetCurrentSelection().Count -ne 0 -or
+  if($pattern.Current.IsSelected -or $selection.Current.GetSelection().Count -ne 0 -or
      [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne 'No result selected.' -or
      [MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog)){
     throw 'UIA deselection retained stale native details or an actionable physical target'
