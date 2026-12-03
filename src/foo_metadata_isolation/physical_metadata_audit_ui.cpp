@@ -102,7 +102,7 @@ LRESULT CALLBACK detail_accessibility_proc(HWND hwnd, UINT message, WPARAM wp,
     if (message == WM_NCDESTROY) {
         RemoveWindowSubclass(hwnd, detail_accessibility_proc, id);
         provider->detach();
-        UiaDisconnectProvider(provider);
+        disconnect_audit_provider(provider);
         provider->Release();
     }
     return DefSubclassProc(hwnd, message, wp, lp);
@@ -989,7 +989,7 @@ public:
         if (!m_result_provider || m_result_provider->window() != m_list) {
             if (m_result_provider) {
                 m_result_provider->detach();
-                UiaDisconnectProvider(m_result_provider.Get());
+                disconnect_audit_provider(m_result_provider.Get());
             }
             m_result_provider = Microsoft::WRL::Make<AuditResultList>(m_list);
             if (!m_result_provider || !SetWindowSubclass(m_list,

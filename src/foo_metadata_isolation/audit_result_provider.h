@@ -7,6 +7,19 @@
 namespace metadata_isolation {
 namespace {
 
+inline void disconnect_audit_provider(IRawElementProviderSimple* provider) {
+    // UIA cannot disconnect from an input-synchronous SendMessage call.
+    // Keep the COM object alive until an ordinary GUI callback can retire it.
+    // fb2k::inMainThread always queues, including on the main thread (pinned SDK).
+    Microsoft::WRL::ComPtr<IRawElementProviderSimple> keep(provider);
+    const auto later = [keep] { UiaDisconnectProvider(keep.Get()); };
+    if ((InSendMessageEx(nullptr) & ISMEX_SEND) != 0) {
+        fb2k::inMainThread(later);
+    } else if (UiaDisconnectProvider(provider) == RPC_E_CANTCALLOUT_ININPUTSYNCCALL) {
+        fb2k::inMainThread(later);
+    }
+}
+
 class AuditResultRow;
 // HWND values can be reused after close. Include a process-lifetime instance
 // serial so retained client identities cannot alias a newly opened dialog.
@@ -23,9 +36,10 @@ public:
     std::uint64_t instance() const noexcept { return instance_; }
     const std::vector<item>& items() const noexcept { return items_; }
     bool available() const noexcept { return hwnd_ && IsWindow(hwnd_); }
-    void invalidate() {
-        ++generation_;
-        items_.clear();
+    void invalidate();
+    void remember(AuditResultRow* row) { live_rows_.push_back(row); }
+    void forget(AuditResultRow* row) {
+        live_rows_.erase(std::remove(live_rows_.begin(), live_rows_.end(), row), live_rows_.end());
     }
     void append(LPARAM model, const wchar_t* name) { items_.push_back({model, name}); }
     void publish() {
@@ -168,6 +182,8 @@ private:
     const std::uint64_t instance_;
     std::uint64_t generation_ = 0;
     std::vector<item> items_;
+    // Weak only: rows retain their root, so strong root->row links would cycle.
+    std::vector<AuditResultRow*> live_rows_;
 };
 
 class AuditResultRow final : public Microsoft::WRL::RuntimeClass<
@@ -176,7 +192,8 @@ class AuditResultRow final : public Microsoft::WRL::RuntimeClass<
 public:
     AuditResultRow(AuditResultList* owner, int index)
         : owner_(owner), generation_(owner->generation()), index_(index),
-          model_(owner->items()[static_cast<size_t>(index)].model) {}
+          model_(owner->items()[static_cast<size_t>(index)].model) { owner_->remember(this); }
+    ~AuditResultRow() { owner_->forget(this); }
     bool available() const {
         if (!owner_->available() || owner_->generation() != generation_ || index_ < 0 ||
             static_cast<size_t>(index_) >= owner_->items().size()) return false;
@@ -327,6 +344,18 @@ private:
     LPARAM model_;
 };
 
+inline void AuditResultList::invalidate() {
+    ++generation_; // Block SelectionItem actions before any queued COM cleanup.
+    items_.clear();
+    std::vector<Microsoft::WRL::ComPtr<IRawElementProviderSimple>> retiring;
+    retiring.reserve(live_rows_.size());
+    for (auto* row : live_rows_)
+        retiring.emplace_back(static_cast<IRawElementProviderSimple*>(row));
+    // Disconnection may release UIA's last reference. The snapshot pins every
+    // provider while its destructor removes the weak entry from live_rows_.
+    for (const auto& provider : retiring) disconnect_audit_provider(provider.Get());
+}
+
 inline HRESULT AuditResultList::row(int index, IRawElementProviderFragment** result) {
     if (!result) return E_POINTER;
     *result = nullptr;
@@ -365,7 +394,7 @@ inline LRESULT CALLBACK audit_result_accessibility_proc(HWND hwnd, UINT message,
     if (message == WM_NCDESTROY) {
         RemoveWindowSubclass(hwnd, audit_result_accessibility_proc, id);
         provider->detach();
-        UiaDisconnectProvider(provider);
+        disconnect_audit_provider(provider);
         provider->Release();
     }
     return DefSubclassProc(hwnd, message, wp, lp);

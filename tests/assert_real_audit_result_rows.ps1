@@ -49,21 +49,26 @@ function Assert-AuditUiaStale {
   param($Row, $RetainedPattern)
   # Hold both a real client element and pattern across invalidation. An old
   # provider must fail with ELEMENTNOTAVAILABLE, never follow a reused index.
-  foreach($operation in @('Name','Select')){
+  foreach($operation in @('Select','Name')){
     $rejected=$false
-    try {
-      if($operation -eq 'Name'){$null=$Row.Current.Name}
-      else {
-        $RetainedPattern.Select()
+    # Selection is atomic: even the first stale action must be rejected.
+    # Property disconnection is queued outside SendMessage by the pinned SDK;
+    # allow bounded delivery of that cleanup, never a successful stale action.
+    $attempts=if($operation -eq 'Select'){1}else{40}
+    for($attempt=0;$attempt -lt $attempts -and -not $rejected;$attempt++){
+      try {
+        if($operation -eq 'Name'){$null=$Row.Current.Name}
+        else {$RetainedPattern.Select()}
+      } catch {
+        $errorValue=$_.Exception
+        while($null -ne $errorValue){
+          if($errorValue -is [System.Windows.Automation.ElementNotAvailableException] -or
+             $errorValue.HResult -eq -2147220991){$rejected=$true;break}
+          $errorValue=$errorValue.InnerException
+        }
+        if(-not $rejected){throw}
       }
-    } catch {
-      $errorValue=$_.Exception
-      while($null -ne $errorValue){
-        if($errorValue -is [System.Windows.Automation.ElementNotAvailableException] -or
-           $errorValue.HResult -eq -2147220991){$rejected=$true;break}
-        $errorValue=$errorValue.InnerException
-      }
-      if(-not $rejected){throw}
+      if(-not $rejected -and $operation -eq 'Name'){Start-Sleep -Milliseconds 50}
     }
     if(-not $rejected){throw "Stale Audit UIA row still allows $operation"}
   }
