@@ -2777,4 +2777,3 @@ service_factory_single_t<probe_edit_callback> g_probe_edit_callback_factory;
 
 } // namespace
 } // namespace metadata_isolation
-

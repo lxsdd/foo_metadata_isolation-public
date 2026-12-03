@@ -1836,4 +1836,3 @@ void shutdown_physical_metadata_audit() {
 }
 
 } // namespace metadata_isolation
-

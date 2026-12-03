@@ -83,8 +83,10 @@ public static class MetadataIsolationWindowLocator {
     if (combo==IntPtr.Zero) throw new InvalidOperationException("Audit filter missing");
     long selected=SendMessage(combo,0x014E,new IntPtr(index),IntPtr.Zero).ToInt64();
     if (selected!=index) throw new InvalidOperationException("Audit filter selection rejected");
-    if (!PostMessage(window,0x0111,new IntPtr((1 << 16) | 1202),combo))
-      throw new InvalidOperationException("Failed posting native Audit filter changed notification");
+    // Wait for the real CBN_SELCHANGE handler to finish. The All filter can
+    // retain the same native row count, so count polling cannot acknowledge
+    // an asynchronous posted command before testing old provider lifetime.
+    SendMessage(window,0x0111,new IntPtr((1 << 16) | 1202),combo);
   }
   public static bool PhysicalEditEnabled(IntPtr window) {
     IntPtr button=GetDlgItem(window,1206);
@@ -513,6 +515,7 @@ foreach($entry in @(
   Write-Host ('AUDIT_NATIVE_FILTER_'+$entry.Name.ToUpperInvariant()+'=PASS')
 }
 Write-Host 'PRODUCTION_AUDIT_NATIVE_FILTER_MATRIX=PASS'
+Write-Host 'PRODUCTION_AUDIT_UIA_FILTER_STALE_MATRIX=PASS'
 # Re-show a previously hidden row without silently reselecting it.
 [MetadataIsolationWindowLocator]::SelectFilter($window,0)
 $rows=-1
@@ -627,6 +630,9 @@ if($recoveredMsaa[0] -ne 0 -or $recoveredMsaa[2] -ne 1 -or
   throw 'Native MSAA result row did not recover after library enumeration failure'
 }
 Write-Host 'PRODUCTION_AUDIT_LIBRARY_EXCEPTION_RECOVERY_MSAA=PASS'
+$previousRows=Assert-AuditUiaRows $window $uiList 1 @('track-01.mp3')
+$previousRow=$previousRows[0]
+$previousPattern=$previousRow.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
 $second = Join-Path ([IO.Path]::GetDirectoryName($fixture)) 'track-02.mp3'
 [IO.File]::Copy($fixture, $second, $false)
 $secondBeforeMtime=(Get-Item -LiteralPath $second).LastWriteTimeUtc.Ticks
@@ -646,6 +652,14 @@ foreach ($candidate in @($second, $fixture)) {
   $actual = [MetadataIsolationWindowLocator]::ReadEditText($detailHwnd)
   $expectedLeaf = [IO.Path]::GetFileName($candidate)
   $otherLeaf = if ($candidate -eq $fixture) { 'track-02.mp3' } else { 'track-01.mp3' }
+  Assert-AuditUiaStale $previousRow $previousPattern
+  $replacementRows=Assert-AuditUiaRows $window $uiList 1 @('track-01.mp3','track-02.mp3')
+  $previousRow=$replacementRows[0]
+  if(-not $previousRow.Current.Name.Contains($expectedLeaf) -or $previousRow.Current.Name.Contains($otherLeaf)){
+    throw 'UIA result identity followed a stale index during physical scope replacement'
+  }
+  Assert-AuditUiaSelection $window $previousRow $expectedLeaf
+  $previousPattern=$previousRow.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
   if (-not $actual.Contains($expectedLeaf) -or $actual.Contains($otherLeaf) -or
       [MetadataIsolationAuditDetailAccessibility]::GetNativeAccessibleValue($detailHwnd) -cne $actual) {
     throw "Stale native or MSAA selected value for $expectedLeaf"
@@ -661,6 +675,7 @@ if ((Get-FileHash -LiteralPath $second -Algorithm SHA256).Hash -ne $before) {
   throw 'Selection switch modified second disposable fixture'
 }
 Write-Host 'PRODUCTION_AUDIT_TWO_FILE_SELECTION_ROUNDTRIP_MSAA=PASS'
+Write-Host 'PRODUCTION_AUDIT_UIA_PHYSICAL_SCOPE_REPLACEMENT=PASS'
 # Both originals enter the same production audit at once. Sorting must keep
 # physical selection attached to its file while invalidating old UIA indices.
 $pairReport = & $InvokePairProbe $fixture
@@ -740,4 +755,3 @@ if((Get-Item -LiteralPath $fixture).LastWriteTimeUtc.Ticks -ne $beforeMtime -or
   throw 'Read-only UIA Audit changed a synthetic media timestamp'
 }
 Write-Host 'PRODUCTION_AUDIT_SYNTHETIC_MEDIA_UNCHANGED=PASS'
-
