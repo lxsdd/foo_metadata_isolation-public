@@ -24,6 +24,8 @@
 #include <stdexcept>
 #include <vector>
 
+#include "audit_result_provider.h"
+
 namespace metadata_isolation {
 namespace {
 
@@ -984,6 +986,18 @@ public:
         m_list = GetDlgItem(m_window, IDC_AUDIT_RESULTS);
         if (m_list == nullptr || !IsWindow(m_list))
             throw pfc::exception("Audit result ListView is unavailable");
+        if (!m_result_provider || m_result_provider->window() != m_list) {
+            if (m_result_provider) {
+                m_result_provider->detach();
+                UiaDisconnectProvider(m_result_provider.Get());
+            }
+            m_result_provider = Microsoft::WRL::Make<AuditResultList>(m_list);
+            if (!m_result_provider || !SetWindowSubclass(m_list,
+                    audit_result_accessibility_proc, 1,
+                    reinterpret_cast<DWORD_PTR>(m_result_provider.Get())))
+                throw pfc::exception("Audit result accessibility initialization failed");
+            m_result_provider->AddRef(); // Native subclass owns one reference until NCDESTROY.
+        }
         ListView_SetExtendedListViewStyleEx(
             m_list,
             LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_HEADERDRAGDROP | LVS_EX_LABELTIP |
@@ -1251,6 +1265,9 @@ public:
         } rebuilding(m_refreshing_list);
 
         SendMessageW(m_list, WM_SETREDRAW, FALSE, 0);
+        // Invalidate retained UIA row objects before native indices are reused.
+        // A filtered, sorted or replaced row can never select a different file.
+        m_result_provider->invalidate();
         ListView_DeleteAllItems(m_list);
         for (size_t display_index = 0; display_index < visible.size(); ++display_index) {
             const size_t row_index = visible[display_index];
@@ -1277,6 +1294,9 @@ public:
                 IsWindow(resolved) ? ListView_GetItemCount(resolved) : -1);
 #endif
             if (inserted < 0) continue;
+
+            pfc::stringcvt::string_wide_from_utf8 accessible_name(row_tooltip_text(row).c_str());
+            m_result_provider->append(item.lParam, accessible_name);
 
             const std::string values[] = {
                 physical_audit_status_name(row.status),
@@ -1310,6 +1330,7 @@ public:
         InvalidateRect(m_list, nullptr, TRUE);
         update_sort_indicator();
         update_edit_enabled();
+        m_result_provider->publish();
 #if defined(FB2K_ENABLE_TEST_PROBES)
         g_audit_probe_model_rows.store(m_rows.size());
         g_audit_probe_filtered_rows.store(visible.size());
@@ -1508,7 +1529,11 @@ public:
                 edit_selected_physical();
                 return 0;
             case LVN_ITEMCHANGED:
-                if (!m_refreshing_list) update_edit_enabled();
+                if (!m_refreshing_list) {
+                    update_edit_enabled();
+                    if (m_result_provider)
+                        m_result_provider->selection_changed(*reinterpret_cast<NMLISTVIEW*>(header));
+                }
                 return 0;
             case LVN_GETINFOTIPW: {
                 auto* tip = reinterpret_cast<NMLVGETINFOTIPW*>(header);
@@ -1721,6 +1746,7 @@ private:
     HWND m_list = nullptr;
     HWND m_progress = nullptr;
     Microsoft::WRL::ComPtr<AuditDetailProvider> m_detail_provider;
+    Microsoft::WRL::ComPtr<AuditResultList> m_result_provider;
     HWND m_accessible_detail = nullptr;
     UINT m_dpi = 96;
     fb2k::CCoreDarkModeHooks m_dark;
@@ -1810,3 +1836,4 @@ void shutdown_physical_metadata_audit() {
 }
 
 } // namespace metadata_isolation
+

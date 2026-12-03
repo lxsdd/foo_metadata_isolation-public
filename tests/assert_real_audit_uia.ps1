@@ -5,6 +5,7 @@ param(
   [Parameter(Mandatory)][string]$Workdir,
   [Parameter(Mandatory)][string]$FixturePath,
   [Parameter(Mandatory)][scriptblock]$InvokeSelectionProbe,
+  [Parameter(Mandatory)][scriptblock]$InvokePairProbe,
   [Parameter(Mandatory)][string]$AdapterPath
 )
 Set-StrictMode -Version Latest
@@ -102,6 +103,15 @@ public static class MetadataIsolationWindowLocator {
     // the target GUI thread before the host status is inspected.
     SendMessage(button,0x00F5,IntPtr.Zero,IntPtr.Zero);
   }
+  public static void SortFirstColumn(IntPtr window) {
+    IntPtr list=GetDlgItem(window,1203);
+    IntPtr header=SendMessage(list,0x101F,IntPtr.Zero,IntPtr.Zero);
+    if(header==IntPtr.Zero) throw new InvalidOperationException("Audit native header missing");
+    // Real header input, handled by the original ListView/WM_NOTIFY path.
+    IntPtr point=new IntPtr((8 << 16) | 10);
+    SendMessage(header,0x0201,new IntPtr(1),point);
+    SendMessage(header,0x0202,IntPtr.Zero,point);
+  }
   public static IntPtr FindOwned(int processId, string title) {
     IntPtr found=IntPtr.Zero;
     int count=0;
@@ -139,6 +149,7 @@ function Find-Audit {
   return [IntPtr]::Zero
 }
 $before=(Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash
+$beforeMtime=(Get-Item -LiteralPath $fixture).LastWriteTimeUtc.Ticks
 Open-Audit $context
 $window=Find-Audit
 if($window -eq [IntPtr]::Zero) {
@@ -163,8 +174,8 @@ Write-Host 'PRODUCTION_AUDIT_MODELESS_REUSE=PASS'
 # The source is intentionally INCOMPLETE: physical DATE is absent while
 # TITLE/ARTIST/ALBUM/GENRE and the embedded CUESHEET exist.
 function Assert-CompletedAudit {
-  param([IntPtr]$Dialog)
-  $expected = 'Audited 1 embedded-Cue physical files: 1 problems, 0 OK'
+  param([IntPtr]$Dialog, [int]$Count=1)
+  $expected = "Audited $Count embedded-Cue physical files: $Count problems, 0 OK"
   for($i=0;$i -lt 150;$i++){
     $status=[MetadataIsolationWindowLocator]::Status($Dialog)
     if($status -eq $expected){
@@ -421,10 +432,12 @@ if($uiRowCount -gt 0){
   }
   Write-Host 'PRODUCTION_AUDIT_UIA_RESULT_ROW=PASS'
 }else{
-  # Hosted Windows UIA provider does not expose native SysListView32 child rows.
-  # Explicitly pending, not PASS. Native counts/filter interactions remain strict.
-  Write-Host 'PRODUCTION_AUDIT_UIA_ROW_ENUMERATION=PENDING_PROVIDER_UNEXPOSED'
+  throw 'Production Audit provider failed to expose actual UIA result rows'
 }
+
+. ./tests/assert_real_audit_result_rows.ps1
+$rowProof=Assert-AuditUiaRows $window $uiList 1 @('track-01.mp3')
+Assert-AuditUiaSelection $window $rowProof[0] 'track-01.mp3'
 
 Write-Host 'PRODUCTION_AUDIT_INCOMPLETE_CLASSIFIER=PASS'
 # Each change is applied to the actual production ComboBox and WM_COMMAND,
@@ -438,6 +451,12 @@ foreach($entry in @(
   @{Name='Mismatch';Index=4;Expected=0},
   @{Name='Review';Index=5;Expected=0}
 )){
+  $staleRow=$null
+  $stalePattern=$null
+  if($rowProof.Count -gt 0){
+    $staleRow=$rowProof[0]
+    $stalePattern=$staleRow.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  }
   [MetadataIsolationWindowLocator]::SelectFilter($window,[int]$entry.Index)
   $seen=-1
   for($retry=0;$retry -lt 50;$retry++){
@@ -448,6 +467,9 @@ foreach($entry in @(
   if($seen -ne [int]$entry.Expected){
     throw ('Actual native audit '+$entry.Name+' filter count incorrect; expected '+$entry.Expected+' observed '+$seen)
   }
+  if($null -ne $staleRow){Assert-AuditUiaStale $staleRow $stalePattern}
+  $rowProof=Assert-AuditUiaRows $window $uiList ([int]$entry.Expected) @('track-01.mp3')
+  if($entry.Expected -eq 1){Assert-AuditUiaSelection $window $rowProof[0] 'track-01.mp3'}
   # Independently inspect the actual native ListView selected-item count
   # and the live MSAA value of the production read-only detail control.
   # A zero-row filter MUST erase the previously selected synthetic file
@@ -607,6 +629,7 @@ if($recoveredMsaa[0] -ne 0 -or $recoveredMsaa[2] -ne 1 -or
 Write-Host 'PRODUCTION_AUDIT_LIBRARY_EXCEPTION_RECOVERY_MSAA=PASS'
 $second = Join-Path ([IO.Path]::GetDirectoryName($fixture)) 'track-02.mp3'
 [IO.File]::Copy($fixture, $second, $false)
+$secondBeforeMtime=(Get-Item -LiteralPath $second).LastWriteTimeUtc.Ticks
 foreach ($candidate in @($second, $fixture)) {
   $report = & $InvokeSelectionProbe $candidate
   if ([IO.Path]::GetFullPath($report) -ne "$candidate.metadata-isolation-probe.txt" -or
@@ -638,7 +661,83 @@ if ((Get-FileHash -LiteralPath $second -Algorithm SHA256).Hash -ne $before) {
   throw 'Selection switch modified second disposable fixture'
 }
 Write-Host 'PRODUCTION_AUDIT_TWO_FILE_SELECTION_ROUNDTRIP_MSAA=PASS'
+# Both originals enter the same production audit at once. Sorting must keep
+# physical selection attached to its file while invalidating old UIA indices.
+$pairReport = & $InvokePairProbe $fixture
+if([IO.Path]::GetFullPath($pairReport) -ne "$fixture.metadata-isolation-probe.txt" -or
+   -not (Select-String -LiteralPath $pairReport -Pattern '^audit_selection_dispatched=true$' -Quiet)){
+  throw 'Original SDK did not dispatch the disposable two-file audit selection'
+}
+Remove-Item -LiteralPath $pairReport
+Assert-CompletedAudit $window 2
+$pair=Assert-AuditUiaRows $window $uiList 2 @('track-01.mp3','track-02.mp3')
+$target=@($pair | Where-Object { $_.Current.Name.Contains('track-02.mp3') })[0]
+Assert-AuditUiaSelection $window $target 'track-02.mp3'
+foreach($sort in 1..2){
+  $old=$pair[0]
+  $oldPattern=$old.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $beforeOrder=@($pair | ForEach-Object {$_.Current.Name})
+  [MetadataIsolationWindowLocator]::SortFirstColumn($window)
+  Assert-AuditUiaStale $old $oldPattern
+  $pair=Assert-AuditUiaRows $window $uiList 2 @('track-01.mp3','track-02.mp3')
+  if($pair[0].Current.Name -cne $beforeOrder[1] -or $pair[1].Current.Name -cne $beforeOrder[0]){
+    throw 'Native header sort did not reverse the two actual physical UIA rows'
+  }
+  $target=@($pair | Where-Object { $_.Current.Name.Contains('track-02.mp3') })[0]
+  $targetPattern=$target.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  if(-not $targetPattern.Current.IsSelected -or
+     -not ([MetadataIsolationWindowLocator]::ReadEditText($detailHwnd)).Contains('track-02.mp3')){
+    throw 'Sorting retargeted the selected physical file or its actual detail'
+  }
+}
+Write-Host 'PRODUCTION_AUDIT_UIA_TWO_PHYSICAL_ROWS_SORT_IDENTITY=PASS'
+$firstPattern=$pair[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+$otherPattern=$pair[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+$firstPattern.Select()
+$otherPattern.AddToSelection()
+if([MetadataIsolationWindowLocator]::ReadEditText($detailHwnd) -cne
+   '2 results selected. Select one to read its details.'){
+  throw 'UIA multi-selection does not match the actual native detail'
+}
+$container=$firstPattern.Current.SelectionContainer
+$containerPattern=$container.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+if(-not $containerPattern.Current.CanSelectMultiple -or $containerPattern.GetCurrentSelection().Count -ne 2){
+  throw 'Actual UIA Audit container lost one of its two selected physical rows'
+}
+Write-Host 'PRODUCTION_AUDIT_UIA_MULTISELECTION=PASS'
+# Hold client COM proxies through actual native close and reopen. Both the
+# element read and the already acquired SelectionItem action must be rejected.
+$closedRow=$pair[0]
+$closedPattern=$firstPattern
+$closedIdentity=$closedRow.GetRuntimeId() -join ','
+[void][MetadataIsolationWindowLocator]::SendMessage($window,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)
+for($i=0;$i -lt 50;$i++){
+  if([MetadataIsolationWindowLocator]::FindOwned($FoobarPid,$title) -eq [IntPtr]::Zero){break}
+  Start-Sleep -Milliseconds 50
+}
+if([MetadataIsolationWindowLocator]::FindOwned($FoobarPid,$title) -ne [IntPtr]::Zero){throw 'Native Audit close failed'}
+Assert-AuditUiaStale $closedRow $closedPattern
+$reopenReport = & $InvokeSelectionProbe $fixture
+if(-not (Select-String -LiteralPath $reopenReport -Pattern '^audit_selection_dispatched=true$' -Quiet)){
+  throw 'Original Audit did not reopen for synthetic selection'
+}
+Remove-Item -LiteralPath $reopenReport
+$window=Find-Audit
+Assert-CompletedAudit $window
+$uiList=[System.Windows.Automation.AutomationElement]::FromHandle(
+  [MetadataIsolationWindowLocator]::GetDlgItem($window,1203))
+$reopenedRows=Assert-AuditUiaRows $window $uiList 1 @('track-01.mp3')
+if(($reopenedRows[0].GetRuntimeId() -join ',') -ceq $closedIdentity){throw 'Reopened Audit reused a dead result identity'}
+Assert-AuditUiaSelection $window $reopenedRows[0] 'track-01.mp3'
+Assert-AuditUiaStale $closedRow $closedPattern
+Write-Host 'PRODUCTION_AUDIT_UIA_TEARDOWN_REOPEN_LIFETIME=PASS'
+if((Get-FileHash -LiteralPath $second -Algorithm SHA256).Hash -ne $before){throw 'Two-row UIA audit modified second MP3'}
 if((Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash -ne $before){
   throw 'Real Audit UIA test modified synthetic MP3'
 }
+if((Get-Item -LiteralPath $fixture).LastWriteTimeUtc.Ticks -ne $beforeMtime -or
+   (Get-Item -LiteralPath $second).LastWriteTimeUtc.Ticks -ne $secondBeforeMtime){
+  throw 'Read-only UIA Audit changed a synthetic media timestamp'
+}
 Write-Host 'PRODUCTION_AUDIT_SYNTHETIC_MEDIA_UNCHANGED=PASS'
+

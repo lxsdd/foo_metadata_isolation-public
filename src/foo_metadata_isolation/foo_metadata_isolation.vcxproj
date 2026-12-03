@@ -60,6 +60,7 @@
     <ClInclude Include="physical_targets.h" />
     <ClInclude Include="physical_metadata_audit.h" />
     <ClInclude Include="physical_metadata_audit_ui.h" />
+    <ClInclude Include="audit_result_provider.h" />
     <ClInclude Include="raw_cuesheet_patch.h" />
     <ClInclude Include="preferences.h" />
     <ClInclude Include="resource.h" />
@@ -73,5 +74,6 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />
 </Project>
+
 
 

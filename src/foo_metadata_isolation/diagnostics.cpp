@@ -164,6 +164,7 @@ enum class probe_mode {
     logging_contract,
     audit_internal_ui_state,
     audit_selection_context,
+    audit_pair_context,
     logging_outcomes,
     logging_standard,
     logging_verbose,
@@ -346,6 +347,7 @@ bool parse_probe_mode(const char* token, probe_mode& mode) {
         { "/metadata-isolation-probe-physical-audit-classifier", probe_mode::physical_audit_classifier },
         { "/metadata-isolation-probe-logging-contract", probe_mode::logging_contract },
         { "/metadata-isolation-probe-audit-selection", probe_mode::audit_selection_context },
+        { "/metadata-isolation-probe-audit-pair", probe_mode::audit_pair_context },
         { "/metadata-isolation-probe-audit-internal-ui-state", probe_mode::audit_internal_ui_state },
         { "/metadata-isolation-probe-logging-outcomes", probe_mode::logging_outcomes },
         { "/metadata-isolation-probe-logging-standard", probe_mode::logging_standard },
@@ -1469,13 +1471,25 @@ public:
                     report << "structured_log=" << line.c_str() << "\n";
                 }
                 report << "write_result=logging_outcomes_complete\n";
-            } else if (m_mode == probe_mode::audit_selection_context) {
+            } else if (m_mode == probe_mode::audit_selection_context || m_mode == probe_mode::audit_pair_context) {
                 for (const auto& item : m_items) {
                     if (metadb::path_compare(path, item->get_path()) != 0)
                         throw pfc::exception("Audit probe expected one physical fixture");
                 }
+                metadb_handle_list selection = m_items;
+                if (m_mode == probe_mode::audit_pair_context) {
+                    // Disposable CI only, like the existing projected-shadow
+                    // pair probe. Both actual files are read by the production
+                    // audit; no synthesized result rows or metadata writes.
+                    pfc::string8 sibling(path);
+                    if (sibling.replace_string("track-01.mp3", "track-02.mp3") != 1)
+                        throw pfc::exception("Audit pair probe requires track-01.mp3 fixture");
+                    selection.remove_all();
+                    selection.add_item(metadb::get()->handle_create(path, 0));
+                    selection.add_item(metadb::get()->handle_create(sibling, 0));
+                }
                 const bool started = menu_helpers::run_command_context_ex(
-                    guids::audit_context_command, pfc::guid_null, m_items,
+                    guids::audit_context_command, pfc::guid_null, selection,
                     contextmenu_item::caller_undefined);
                 report << "audit_selection_dispatched=" << (started ? "true" : "false") << "\n";
             } else if (m_mode == probe_mode::audit_internal_ui_state) {
@@ -2763,3 +2777,4 @@ service_factory_single_t<probe_edit_callback> g_probe_edit_callback_factory;
 
 } // namespace
 } // namespace metadata_isolation
+
