@@ -165,6 +165,7 @@ enum class probe_mode {
     audit_internal_ui_state,
     audit_selection_context,
     audit_pair_context,
+    audit_many_context,
     logging_outcomes,
     logging_standard,
     logging_verbose,
@@ -348,6 +349,7 @@ bool parse_probe_mode(const char* token, probe_mode& mode) {
         { "/metadata-isolation-probe-logging-contract", probe_mode::logging_contract },
         { "/metadata-isolation-probe-audit-selection", probe_mode::audit_selection_context },
         { "/metadata-isolation-probe-audit-pair", probe_mode::audit_pair_context },
+        { "/metadata-isolation-probe-audit-many", probe_mode::audit_many_context },
         { "/metadata-isolation-probe-audit-internal-ui-state", probe_mode::audit_internal_ui_state },
         { "/metadata-isolation-probe-logging-outcomes", probe_mode::logging_outcomes },
         { "/metadata-isolation-probe-logging-standard", probe_mode::logging_standard },
@@ -1471,7 +1473,8 @@ public:
                     report << "structured_log=" << line.c_str() << "\n";
                 }
                 report << "write_result=logging_outcomes_complete\n";
-            } else if (m_mode == probe_mode::audit_selection_context || m_mode == probe_mode::audit_pair_context) {
+            } else if (m_mode == probe_mode::audit_selection_context ||
+                       m_mode == probe_mode::audit_pair_context || m_mode == probe_mode::audit_many_context) {
                 for (const auto& item : m_items) {
                     if (metadb::path_compare(path, item->get_path()) != 0)
                         throw pfc::exception("Audit probe expected one physical fixture");
@@ -1487,6 +1490,20 @@ public:
                     selection.remove_all();
                     selection.add_item(metadb::get()->handle_create(path, 0));
                     selection.add_item(metadb::get()->handle_create(sibling, 0));
+                }
+                if (m_mode == probe_mode::audit_many_context) {
+                    // Fixed disposable fixture set, read through the same
+                    // production audit as the pair. Never fabricate model rows.
+                    selection.remove_all();
+                    selection.add_item(metadb::get()->handle_create(path, 0));
+                    for (unsigned number = 2; number <= 48; ++number) {
+                        const std::string leaf = std::string("track-") +
+                            (number < 10 ? "0" : "") + std::to_string(number) + ".mp3";
+                        pfc::string8 sibling(path);
+                        if (sibling.replace_string("track-01.mp3", leaf.c_str()) != 1)
+                            throw pfc::exception("Audit many probe requires track-01.mp3 fixture");
+                        selection.add_item(metadb::get()->handle_create(sibling, 0));
+                    }
                 }
                 const bool started = menu_helpers::run_command_context_ex(
                     guids::audit_context_command, pfc::guid_null, selection,

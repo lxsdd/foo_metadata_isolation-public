@@ -73,6 +73,15 @@ public static class MetadataIsolationAuditKeyboard {
     if(GetWindowThreadProcessId(hwnd,out observed)==0 || observed!=pid)
       throw new InvalidOperationException("Native Audit owner PID does not match isolated foobar");
   }
+  public static IntPtr FocusedControl(IntPtr window) {
+    uint pid;
+    uint thread=GetWindowThreadProcessId(window,out pid);
+    GUITHREADINFO info=new GUITHREADINFO();
+    info.cbSize=(uint)Marshal.SizeOf(typeof(GUITHREADINFO));
+    if(thread==0 || !GetGUIThreadInfo(thread,ref info))
+      throw new InvalidOperationException("Cannot read original Audit GUI focus");
+    return info.hwndFocus;
+  }
   public static void FocusAndSelectOne(IntPtr audit,IntPtr list,uint expectedPid) {
     RequireFoobar(audit,expectedPid);
     RequireFoobar(list,expectedPid);

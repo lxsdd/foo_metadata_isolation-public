@@ -188,7 +188,8 @@ private:
 
 class AuditResultRow final : public Microsoft::WRL::RuntimeClass<
     Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
-    IRawElementProviderSimple, IRawElementProviderFragment, ISelectionItemProvider> {
+    IRawElementProviderSimple, IRawElementProviderFragment, ISelectionItemProvider,
+    IScrollItemProvider> {
 public:
     AuditResultRow(AuditResultList* owner, int index)
         : owner_(owner), generation_(owner->generation()), index_(index),
@@ -211,6 +212,8 @@ public:
         if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
         if (pattern == UIA_SelectionItemPatternId)
             return QueryInterface(__uuidof(ISelectionItemProvider), reinterpret_cast<void**>(result));
+        if (pattern == UIA_ScrollItemPatternId)
+            return QueryInterface(__uuidof(IScrollItemProvider), reinterpret_cast<void**>(result));
         return S_OK;
     }
     IFACEMETHODIMP GetPropertyValue(PROPERTYID property, VARIANT* result) override {
@@ -311,6 +314,18 @@ public:
         *result = nullptr;
         if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
         return owner_->get_FragmentRoot(result);
+    }
+    IFACEMETHODIMP ScrollIntoView() override {
+        if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
+        const HWND list = owner_->window();
+        if (!IsWindowEnabled(list)) return UIA_E_ELEMENTNOTENABLED;
+        if (!IsWindowVisible(list)) return UIA_E_INVALIDOPERATION;
+        // Native scrolling only. Do not select/focus a result or open physical
+        // Properties merely because an accessibility client requests visibility.
+        if (!ListView_EnsureVisible(list, index_, FALSE)) return UIA_E_INVALIDOPERATION;
+        // Scrolling can notify external accessibility clients. Recheck identity
+        // after that native call before reporting success for this generation.
+        return available() ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
     }
     IFACEMETHODIMP Select() override { return change_selection(true, true); }
     IFACEMETHODIMP AddToSelection() override { return change_selection(true, false); }

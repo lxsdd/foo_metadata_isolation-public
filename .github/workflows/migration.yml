@@ -54,7 +54,7 @@ jobs:
           $ErrorActionPreference='Stop'
           $tokens=$null
           $parseErrors=$null
-          foreach($script in @('tests/assert_real_virtual_timing_uia.ps1','tests/assert_real_audit_uia.ps1','tests/assert_real_audit_result_rows.ps1')) {
+          foreach($script in @('tests/assert_real_virtual_timing_uia.ps1','tests/assert_real_audit_uia.ps1','tests/assert_real_audit_result_rows.ps1','tests/assert_real_audit_scroll.ps1')) {
             [void][System.Management.Automation.Language.Parser]::ParseFile(
               (Resolve-Path $script).Path,
               [ref]$tokens,[ref]$parseErrors)

@@ -6,6 +6,7 @@ param(
   [Parameter(Mandatory)][string]$FixturePath,
   [Parameter(Mandatory)][scriptblock]$InvokeSelectionProbe,
   [Parameter(Mandatory)][scriptblock]$InvokePairProbe,
+  [Parameter(Mandatory)][scriptblock]$InvokeManyProbe,
   [Parameter(Mandatory)][string]$AdapterPath
 )
 Set-StrictMode -Version Latest
@@ -746,6 +747,8 @@ if(($reopenedRows[0].GetRuntimeId() -join ',') -ceq $closedIdentity){throw 'Reop
 Assert-AuditUiaSelection $window $reopenedRows[0] 'track-01.mp3'
 Assert-AuditUiaStale $closedRow $closedPattern
 Write-Host 'PRODUCTION_AUDIT_UIA_TEARDOWN_REOPEN_LIFETIME=PASS'
+. ./tests/assert_real_audit_scroll.ps1
+Assert-AuditUiaScrolling $window $uiList $fixture $InvokeManyProbe $InvokeSelectionProbe
 if((Get-FileHash -LiteralPath $second -Algorithm SHA256).Hash -ne $before){throw 'Two-row UIA audit modified second MP3'}
 if((Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash -ne $before){
   throw 'Real Audit UIA test modified synthetic MP3'
