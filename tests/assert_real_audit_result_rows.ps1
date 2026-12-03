@@ -47,8 +47,9 @@ function Assert-AuditUiaRows {
 
 function Assert-AuditUiaStale {
   param($Row, $RetainedPattern)
-  # Hold both a real client element and pattern across invalidation. An old
-  # provider must fail with ELEMENTNOTAVAILABLE, never follow a reused index.
+  # Hold both a real client element and pattern across invalidation. Stale
+  # actions must fail; property reads must expose no old or replacement data.
+  # Managed UIA may translate a failed property query to its empty default.
   foreach($operation in @('Select','Name')){
     $rejected=$false
     # Selection is atomic: even the first stale action must be rejected.
@@ -57,7 +58,10 @@ function Assert-AuditUiaStale {
     $attempts=if($operation -eq 'Select'){1}else{40}
     for($attempt=0;$attempt -lt $attempts -and -not $rejected;$attempt++){
       try {
-        if($operation -eq 'Name'){$null=$Row.Current.Name}
+        if($operation -eq 'Name'){
+          $staleName=$Row.Current.Name
+          if([string]::IsNullOrEmpty($staleName)){$rejected=$true}
+        }
         else {$RetainedPattern.Select()}
       } catch {
         $errorValue=$_.Exception
@@ -70,7 +74,10 @@ function Assert-AuditUiaStale {
       }
       if(-not $rejected -and $operation -eq 'Name'){Start-Sleep -Milliseconds 50}
     }
-    if(-not $rejected){throw "Stale Audit UIA row still allows $operation"}
+    if(-not $rejected){
+      $length=if($operation -eq 'Name'){$staleName.Length}else{-1}
+      throw "Stale Audit UIA row still allows $operation; returned_name_length=$length"
+    }
   }
 }
 
