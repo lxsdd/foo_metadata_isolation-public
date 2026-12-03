@@ -82,6 +82,23 @@ public static class MetadataIsolationAuditKeyboard {
       throw new InvalidOperationException("Cannot read original Audit GUI focus");
     return info.hwndFocus;
   }
+  [StructLayout(LayoutKind.Sequential)]
+  struct SCROLLINFO {
+    public uint cbSize, fMask;
+    public int nMin, nMax;
+    public uint nPage;
+    public int nPos, nTrackPos;
+  }
+  [DllImport("user32.dll",SetLastError=true)]
+  static extern bool GetScrollInfo(IntPtr hwnd,int bar,ref SCROLLINFO info);
+  public static long[] VerticalScrollState(IntPtr window) {
+    SCROLLINFO info=new SCROLLINFO();
+    info.cbSize=(uint)Marshal.SizeOf(typeof(SCROLLINFO));
+    info.fMask=0x17; // SIF_ALL: independent native scrollbar, not LVM emulation.
+    if(!GetScrollInfo(window,1,ref info))
+      throw new InvalidOperationException("Actual Audit GetScrollInfo failed: "+Marshal.GetLastWin32Error());
+    return new long[] { info.nMin,info.nMax,info.nPage,info.nPos };
+  }
   public static void FocusAndSelectOne(IntPtr audit,IntPtr list,uint expectedPid) {
     RequireFoobar(audit,expectedPid);
     RequireFoobar(list,expectedPid);

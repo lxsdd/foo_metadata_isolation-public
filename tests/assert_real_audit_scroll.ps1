@@ -73,8 +73,13 @@ function Assert-AuditUiaScrolling {
     if($names.ContainsKey($leaf)){throw 'Scrollable Audit duplicates a physical fixture identity'}
     $names[$leaf]=$true
   }
-  $page=[MetadataIsolationWindowLocator]::SendMessage($nativeList,0x1028,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
-  if($page -le 0 -or $page -ge 48){throw '48-file Audit fixture must exceed the actual native viewport'}
+  # The pinned SDK replaces SysListView32 and implements only selected LVM
+  # messages. Use the actual Windows scrollbar, not unsupported COUNTPERPAGE
+  # or TOPINDEX emulation, as the independent native visibility oracle.
+  $beforeScroll=[MetadataIsolationAuditKeyboard]::VerticalScrollState($nativeList)
+  if($beforeScroll[2] -le 0 -or $beforeScroll[1]-$beforeScroll[0]+1 -le $beforeScroll[2]){
+    throw ('48-file Audit must exceed native viewport; range/page/position='+($beforeScroll -join ','))
+  }
   $first=$rows.Item(0)
   $last=$rows.Item(47)
   if(-not $last.Current.IsOffscreen -or -not $last.Current.BoundingRectangle.IsEmpty -and
@@ -93,15 +98,16 @@ function Assert-AuditUiaScrolling {
   $scroll=[System.Windows.Automation.ScrollItemPattern]$last.GetCurrentPattern(
     [System.Windows.Automation.ScrollItemPattern]::Pattern)
   $scroll.ScrollIntoView()
-  $top=[MetadataIsolationWindowLocator]::SendMessage($nativeList,0x1027,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+  $afterScroll=[MetadataIsolationAuditKeyboard]::VerticalScrollState($nativeList)
   $bounds=$last.Current.BoundingRectangle
   $overlap=[System.Windows.Rect]::Intersect($List.Current.BoundingRectangle,$bounds)
-  if($top -le 0 -or $last.Current.IsOffscreen -or $bounds.IsEmpty -or $bounds.Height -lt 2 -or
+  if($afterScroll[3] -le $beforeScroll[3] -or $last.Current.IsOffscreen -or $bounds.IsEmpty -or $bounds.Height -lt 2 -or
      $overlap.IsEmpty){
     throw 'ScrollItem did not reveal the actual offscreen Audit row in the native ListView'
   }
   $scroll.ScrollIntoView()
-  if([MetadataIsolationWindowLocator]::SendMessage($nativeList,0x1027,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne $top){
+  $againScroll=[MetadataIsolationAuditKeyboard]::VerticalScrollState($nativeList)
+  if($againScroll[3] -ne $afterScroll[3]){
     throw 'Repeated ScrollItem request moved an already visible physical result'
   }
   $selection=$firstSelection.Current.SelectionContainer.GetCurrentPattern(
