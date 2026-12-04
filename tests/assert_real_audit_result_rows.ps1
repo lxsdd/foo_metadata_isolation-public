@@ -43,7 +43,7 @@ function Assert-AuditUiaDisabledActions {
           }
           if(-not $rejected){throw}
         }
-        if(-not $rejected){throw 'UIA action succeeded while the original Audit input was disabled'}
+        if(-not $rejected){throw "Disabled original Audit action did not reject: $($action.ToString().Trim())"}
         if(-not $first.Current.IsSelected -or $other.Current.IsSelected -or
            [MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1 -or
            [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $nativeDetail -or
