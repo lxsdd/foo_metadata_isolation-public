@@ -84,7 +84,7 @@ public:
     IFACEMETHODIMP get_ProviderOptions(ProviderOptions* result) override {
         if (!result) return E_POINTER;
         *result = static_cast<ProviderOptions>(ProviderOptions_ServerSideProvider |
-            ProviderOptions_UseComThreading);
+            ProviderOptions_UseComThreading | ProviderOptions_ProviderOwnsSetFocus);
         return S_OK;
     }
     IFACEMETHODIMP GetPatternProvider(PATTERNID pattern, IUnknown** result) override {

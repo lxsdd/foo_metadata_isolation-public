@@ -220,15 +220,18 @@ function Assert-AuditUiaHiddenActions {
           { $other.Select() }, { $other.AddToSelection() }, { $first.RemoveFromSelection() },
           { $Rows[1].SetFocus() }, $containerFocus, { $scroll.ScrollIntoView() })){
         Assert-AuditUiaInactiveAction $action 'Hidden' ([object]::ReferenceEquals($action,$containerFocus))
-        if([MetadataIsolationWindowLocator]::IsWindowVisible($hiddenWindow) -or
-           -not $first.Current.IsSelected -or $other.Current.IsSelected -or
-           [MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1 -or
-           [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $nativeDetail -or
-           [MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog) -ne $editEnabled -or
-           [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $focus -or
-           [MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1)) -ne $focusedItem -or
-           ([MetadataIsolationAuditKeyboard]::VerticalScrollState($listHwnd) -join ',') -cne $scrollState){
-          throw 'Hidden UIA action changed native visibility, selection, detail, edit eligibility, focus or scroll'
+        $changes=@()
+        if([MetadataIsolationWindowLocator]::IsWindowVisible($hiddenWindow)){$changes+='visibility'}
+        if(-not $first.Current.IsSelected -or $other.Current.IsSelected){$changes+='selected identity'}
+        if([MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1){$changes+='selected count'}
+        if([MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $nativeDetail){$changes+='detail'}
+        if([MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog) -ne $editEnabled){$changes+='Properties eligibility'}
+        if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $focus){$changes+='keyboard focus'}
+        if([MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1)) -ne $focusedItem){$changes+='focused row'}
+        if(([MetadataIsolationAuditKeyboard]::VerticalScrollState($listHwnd) -join ',') -cne $scrollState){$changes+='scroll'}
+        if($changes.Count){
+          $scope=if($hiddenWindow -eq $Dialog){'dialog'}else{'list'}
+          throw "Hidden native invariants changed: scope=$scope; action=$($action.ToString().Trim()); fields=$($changes -join ', ')"
         }
       }
     } finally {
