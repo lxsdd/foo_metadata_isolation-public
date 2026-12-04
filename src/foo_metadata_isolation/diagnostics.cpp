@@ -584,6 +584,46 @@ void run_physical_audit_classifier_probe(const char* report_source_path) {
     unused_artist_vector.meta_add_value(unused_artist, "Track artist two");
     append_case(report, "no_globals_unused_artist_vector", assess_physical_metadata(unused_artist_vector, track_only_cue));
     append_case(report, "no_globals_vector_incomplete", assess_physical_metadata(review_incomplete, track_only_cue));
+    const auto append_cue_case = [&](const char* name, const file_info& info) {
+        const auto result = assess_physical_metadata(info);
+        append_case(report, name, result);
+        report << name << "_artist=" << result.artist.c_str() << "\n"
+               << name << "_album_artist=" << result.album_artist.c_str() << "\n"
+               << name << "_album=" << result.album.c_str() << "\n"
+               << name << "_date=" << result.date.c_str() << "\n"
+               << name << "_genre=" << result.genre.c_str() << "\n"
+               << name << "_cue_artist=" << result.cue_artist.c_str() << "\n"
+               << name << "_cue_album=" << result.cue_album.c_str() << "\n"
+               << name << "_cue_date=" << result.cue_date.c_str() << "\n"
+               << name << "_cue_genre=" << result.cue_genre.c_str() << "\n";
+    };
+    append_cue_case("cue_tag_absent", complete);
+    file_info_impl tagged;
+    fill_complete(tagged);
+    tagged.meta_set("CUESHEET", cue.c_str());
+    append_cue_case("cue_tag_single", tagged);
+    tagged.meta_set("GENRE", "House");
+    append_cue_case("cue_tag_mismatch", tagged);
+    tagged.meta_set("GENRE", "Trance");
+    const size_t cue_field = tagged.meta_find("CUESHEET");
+    tagged.meta_add_value(cue_field, (std::string("TITLE \"Another album\"\r\n") + cue).c_str());
+    append_cue_case("cue_tag_multiple", tagged);
+    tagged.meta_remove_field("DATE");
+    append_cue_case("cue_tag_multiple_incomplete", tagged);
+    tagged.meta_set("DATE", "2026");
+    tagged.meta_add_value(tagged.meta_find("GENRE"), "House");
+    append_cue_case("cue_tag_multiple_physical_vector", tagged);
+    file_info_impl empty_tagged;
+    empty_tagged.meta_set("CUESHEET", cue.c_str());
+    append_cue_case("cue_tag_single_empty_physical", empty_tagged);
+    empty_tagged.meta_add_value(empty_tagged.meta_find("CUESHEET"), (std::string("TITLE \"Another album\"\r\n") + cue).c_str());
+    append_cue_case("cue_tag_multiple_empty_physical", empty_tagged);
+    file_info_impl empty_cue;
+    fill_complete(empty_cue);
+    empty_cue.meta_set("CUESHEET", "");
+    append_cue_case("cue_tag_empty", empty_cue);
+    empty_cue.meta_set("CUESHEET", " \t\r\n");
+    append_cue_case("cue_tag_whitespace", empty_cue);
     report << "write_result=read_only_classifier\n";
     write_report(report_source_path, report);
 }

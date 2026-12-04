@@ -29,6 +29,16 @@ EXPECTED = {
     "no_globals_fallback_vector": "REVIEW",
     "no_globals_unused_artist_vector": "OK",
     "no_globals_vector_incomplete": "REVIEW",
+    "cue_tag_absent": "OK",
+    "cue_tag_single": "OK",
+    "cue_tag_mismatch": "MISMATCH",
+    "cue_tag_multiple": "REVIEW",
+    "cue_tag_multiple_incomplete": "REVIEW",
+    "cue_tag_multiple_physical_vector": "REVIEW",
+    "cue_tag_single_empty_physical": "EMPTY",
+    "cue_tag_multiple_empty_physical": "REVIEW",
+    "cue_tag_empty": "REVIEW",
+    "cue_tag_whitespace": "REVIEW",
 }
 
 
@@ -68,6 +78,10 @@ def main() -> None:
     for case, status in EXPECTED.items():
         for suffix in ("status", "missing", "differences", "review"):
             expected_keys.add(f"{case}_{suffix}")
+        if case.startswith("cue_tag_"):
+            for suffix in ("artist", "album_artist", "album", "date", "genre",
+                           "cue_artist", "cue_album", "cue_date", "cue_genre"):
+                expected_keys.add(f"{case}_{suffix}")
         require(rows.get(f"{case}_status") == status, f"{case}: wrong production classifier status")
     require(set(rows) == expected_keys, "Missing or unexpected real-host audit classifier outputs")
 
@@ -119,6 +133,42 @@ def main() -> None:
     contains("no_globals_empty", "missing", "DATE")
     empty("no_globals_empty", "review")
     empty("no_globals_empty", "differences")
+    for case in (c for c in EXPECTED if c.startswith("cue_tag_")):
+        no_physical = case.endswith("_empty_physical")
+        expected_fields = {
+            "artist": "",
+            "album_artist": "" if no_physical else "Audit Artist",
+            "album": "" if no_physical else "Audit Album",
+            "date": "" if no_physical or case == "cue_tag_multiple_incomplete" else "2026",
+            "genre": "" if no_physical else "House" if case == "cue_tag_mismatch" else
+                     "Trance | House" if case == "cue_tag_multiple_physical_vector" else "Trance",
+        }
+        for field, value in expected_fields.items():
+            require(rows[f"{case}_{field}"] == value, f"{case}: lost physical {field}")
+        unique = case in ("cue_tag_single", "cue_tag_mismatch", "cue_tag_single_empty_physical")
+        for field, value in (("cue_artist", "Audit Artist"), ("cue_album", "Audit Album"),
+                             ("cue_date", "2026"), ("cue_genre", "Trance")):
+            require(rows[f"{case}_{field}"] == (value if unique else ""),
+                    f"{case}: unsafe or missing {field}")
+        if case.startswith("cue_tag_multiple"):
+            require(rows[f"{case}_review"] == "Physical CUESHEET has multiple values",
+                    f"{case}: lost Cue cardinality review")
+        elif case in ("cue_tag_empty", "cue_tag_whitespace"):
+            require(rows[f"{case}_review"] == "Physical CUESHEET is empty", f"{case}: empty Cue accepted")
+        else:
+            empty(case, "review")
+        if no_physical:
+            for field in ("ARTIST / ALBUM ARTIST", "ALBUM", "DATE", "GENRE"):
+                contains(case, "missing", field)
+        elif case == "cue_tag_multiple_incomplete":
+            require(rows[f"{case}_missing"] == "DATE", "Ambiguous Cue hid a missing physical DATE")
+        else:
+            empty(case, "missing")
+        if case == "cue_tag_mismatch":
+            require(rows[f"{case}_differences"] == "GENRE", "Unique Cue comparison stopped working")
+        else:
+            empty(case, "differences")
+    print("REAL_HOST_PHYSICAL_AUDIT_CUE_CARDINALITY=PASS")
     print("REAL_HOST_PHYSICAL_AUDIT_CLASSIFIER_PRECEDENCE=PASS")
     print("REAL_HOST_PHYSICAL_AUDIT_NO_GLOBAL_CUE_VECTORS=PASS")
 

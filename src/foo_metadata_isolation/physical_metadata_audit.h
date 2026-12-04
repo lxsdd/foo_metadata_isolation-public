@@ -34,6 +34,10 @@ physical_audit_assessment assess_physical_metadata(
     const file_info& physical,
     const std::string& cue);
 
+// Assess the physical CUESHEET field without choosing a value from a vector.
+// Ambiguous/empty Cue data requires REVIEW while retaining physical fields.
+physical_audit_assessment assess_physical_metadata(const file_info& physical);
+
 struct physical_audit_row {
     metadb_handle_ptr target;
     std::string path;

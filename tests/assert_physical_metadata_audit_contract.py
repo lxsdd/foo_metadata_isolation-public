@@ -46,6 +46,15 @@ assert "cue_field_value" in MODEL
 for status in ("OK", "EMPTY", "INCOMPLETE", "MISMATCH", "REVIEW"):
     assert f'return "{status}"' in MODEL
 
+# The scanner must use the same physical-CUESHEET assessment as the native
+# cardinality regression; no special branch may replace physical columns.
+SCAN_MODEL = MODEL.split("physical_audit_batch audit_physical_metadata(", 1)[1]
+ROW_MODEL = MODEL.split("physical_audit_row audit_one(", 1)[1].split("} // namespace", 1)[0]
+assert "output.rows.push_back(audit_one(target, physical));" in SCAN_MODEL
+assert "physical.meta_enum_value(" not in SCAN_MODEL
+assert "assess_physical_metadata(physical);" in ROW_MODEL
+assert "const file_info& physical);" in MODEL_H
+
 # Whole-library and selected-source entry points share one modeless UI.
 assert "show_physical_metadata_audit_library" in UI
 assert "show_physical_metadata_audit_selection" in UI
