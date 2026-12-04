@@ -347,6 +347,32 @@ def main() -> None:
     else:
         require("mapping_first_rejected_path" not in data, "Unexpected rejected source")
 
+    if options.scenario == "single":
+        # These are reports from the production mapper on genuine SDK lists,
+        # not a Python implementation of mapping or source de-duplication.
+        for case, inputs, targets, rejected in (
+            ("invalid_only", 1, 0, 1),
+            ("invalid_first", 4, 1, 1),
+            ("invalid_last", 4, 1, 1),
+            ("invalid_multiple", 5, 1, 2),
+        ):
+            for suffix, value in (
+                ("inputs", str(inputs)), ("targets", str(targets)),
+                ("rejected", str(rejected)), ("complete", "false"),
+                ("empty", "true" if targets == 0 else "false"),
+                ("physical_only", "true"), ("error_actionable", "true"),
+                ("rejected_path", "(unavailable source)"),
+                ("reason", "A selected item is no longer available. Select the files again."),
+            ):
+                require(data.get(f"{case}_{suffix}") == value,
+                        f"{case}: missing or wrong {suffix}")
+            if targets:
+                require(data.get(f"{case}_target_path") == data["mapping_target_0_path"],
+                        f"{case}: changed physical source identity")
+            else:
+                require(f"{case}_target_path" not in data, "Invalid-only selection produced a target")
+        print("REAL_HOST_PHYSICAL_TARGET_INVALID_HANDLE_BOUNDARY=PASS")
+
     print("REAL_HOST_PHYSICAL_TARGET_MAPPING_" +
           options.scenario.upper().replace("-", "_") + "=PASS")
 

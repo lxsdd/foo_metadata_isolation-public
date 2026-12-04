@@ -1973,6 +1973,55 @@ public:
                     report << "mapping_target_" << index << "_subsong="
                            << mapping.handles[index]->get_subsong_index() << "\n";
                 }
+                if (m_mode == probe_mode::map_physical) {
+                    // Genuine SDK null handles, mixed with the source's real
+                    // physical and two virtual Cue handles. Never invoke a writer.
+                    const auto append_boundary = [&](const char* name, metadb_handle_list_cref items) {
+                        const physical_target_map boundary = map_to_physical_targets(items);
+                        bool physical_only = true;
+                        for (const auto& target : boundary.handles) {
+                            if (target.is_empty() || target->get_subsong_index() != 0)
+                                physical_only = false;
+                        }
+                        pfc::string8 message;
+                        format_physical_mapping_error(boundary, message);
+                        const std::string text(message.c_str());
+                        report << name << "_inputs=" << boundary.input_count << "\n"
+                               << name << "_targets=" << boundary.handles.get_count() << "\n"
+                               << name << "_rejected=" << boundary.rejected_count << "\n"
+                               << name << "_complete=" << (boundary.complete() ? "true" : "false") << "\n"
+                               << name << "_empty=" << (boundary.empty() ? "true" : "false") << "\n"
+                               << name << "_physical_only=" << (physical_only ? "true" : "false") << "\n"
+                               << name << "_rejected_path=" << boundary.first_rejected_path << "\n"
+                               << name << "_reason=" << boundary.first_rejected_reason << "\n"
+                               << name << "_error_actionable="
+                               << (text.find("Select the files again.") != std::string::npos &&
+                                   text.find("No operation was started.") != std::string::npos ? "true" : "false") << "\n";
+                        if (boundary.handles.get_count() != 0)
+                            report << name << "_target_path=" << boundary.handles[0]->get_path() << "\n";
+                    };
+                    const auto append_valid = [&](metadb_handle_list& items) {
+                        items.add_item(metadb::get()->handle_create(path, 0));
+                        items.add_item(metadb::get()->handle_create(path, 1));
+                        items.add_item(metadb::get()->handle_create(path, 2));
+                    };
+                    metadb_handle_list boundary_items;
+                    boundary_items.add_item(metadb_handle_ptr{});
+                    append_boundary("invalid_only", boundary_items);
+                    append_valid(boundary_items);
+                    append_boundary("invalid_first", boundary_items);
+                    boundary_items.remove_all();
+                    append_valid(boundary_items);
+                    boundary_items.add_item(metadb_handle_ptr{});
+                    append_boundary("invalid_last", boundary_items);
+                    boundary_items.remove_all();
+                    boundary_items.add_item(metadb::get()->handle_create(path, 0));
+                    boundary_items.add_item(metadb_handle_ptr{});
+                    boundary_items.add_item(metadb::get()->handle_create(path, 1));
+                    boundary_items.add_item(metadb::get()->handle_create(path, 2));
+                    boundary_items.add_item(metadb_handle_ptr{});
+                    append_boundary("invalid_multiple", boundary_items);
+                }
                 report << "write_result=map_only\n";
             } else if (m_mode == probe_mode::chapterizer_title) {
 #ifdef FOOBAR2000_HAVE_CHAPTERIZER

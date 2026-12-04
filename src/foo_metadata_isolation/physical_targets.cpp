@@ -139,6 +139,13 @@ physical_target_map map_to_physical_targets(metadb_handle_list_cref selected) {
     std::map<std::wstring, physical_file_identity, windows_path_case_less> canonical_case_file_id_lookup;
     std::map<physical_file_identity, std::string> seen_physical_file_ids;
     for (const auto& item : selected) {
+        // An unavailable SDK selection item is a rejected source, never an
+        // ignorable gap or permission to run a partial physical operation.
+        if (item.is_empty()) {
+            reject_target(result, "(unavailable source)",
+                "A selected item is no longer available. Select the files again.");
+            continue;
+        }
         const char* source_path = item->get_path();
         try {
             pfc::string8 canonical_path;
