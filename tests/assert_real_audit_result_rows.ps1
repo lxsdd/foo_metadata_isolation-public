@@ -30,9 +30,10 @@ function Assert-AuditUiaDisabledActions {
       $focus=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
       $focusedItem=[MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1))
       $scrollState=[MetadataIsolationAuditKeyboard]::VerticalScrollState($listHwnd) -join ','
+      $containerFocus={ $List.SetFocus() }
       foreach($action in @(
           { $other.Select() }, { $other.AddToSelection() }, { $first.RemoveFromSelection() },
-          { $Rows[1].SetFocus() }, { $List.SetFocus() }, { $scroll.ScrollIntoView() })){
+          { $Rows[1].SetFocus() }, $containerFocus, { $scroll.ScrollIntoView() })){
         $rejected=$false
         try {& $action}
         catch {
@@ -43,7 +44,12 @@ function Assert-AuditUiaDisabledActions {
           }
           if(-not $rejected){throw}
         }
-        if(-not $rejected){throw "Disabled original Audit action did not reject: $($action.ToString().Trim())"}
+        # UIA's HWND-root SetFocus can acknowledge a disabled native HWND
+        # without calling the fragment provider. Its independent native oracle
+        # below must still prove no effect. Virtual row/pattern calls must throw.
+        if(-not $rejected -and -not [object]::ReferenceEquals($action,$containerFocus)){
+          throw "Disabled original Audit action did not reject: $($action.ToString().Trim())"
+        }
         if(-not $first.Current.IsSelected -or $other.Current.IsSelected -or
            [MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1 -or
            [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $nativeDetail -or
