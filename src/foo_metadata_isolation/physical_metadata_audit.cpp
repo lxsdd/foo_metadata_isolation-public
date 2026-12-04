@@ -3,6 +3,8 @@
 #include "metadata_diff.h"
 #include "physical_metadata_audit.h"
 
+#include <helpers/cue_parser.h>
+
 #include <algorithm>
 #include <cctype>
 
@@ -231,8 +233,24 @@ physical_audit_assessment assess_physical_metadata(const file_info& physical) {
     if (cue_index == SIZE_MAX)
         return assess_physical_metadata(physical, std::string{});
     const size_t count = physical.meta_enum_value_count(cue_index);
-    if (count == 1 && has_non_ascii_space(physical.meta_enum_value(cue_index, 0)))
-        return assess_physical_metadata(physical, physical.meta_enum_value(cue_index, 0));
+    if (count == 1 && has_non_ascii_space(physical.meta_enum_value(cue_index, 0))) {
+        const char* cue = physical.meta_enum_value(cue_index, 0);
+        physical_audit_assessment result = assess_physical_metadata(physical, cue);
+        // Matching album globals alone do not prove a usable Cue document.
+        // Reuse the host's read-only parser, not the stricter single-timeline
+        // timing editor: valid multi-file Cue indexes may restart from zero.
+        try {
+            cue_parser::t_cue_entry_list tracks;
+            cue_parser::parse(cue, tracks);
+            if (tracks.get_count() == 0) {
+                append_list(result.review_reason, "CUESHEET has no audio tracks");
+            }
+        } catch (const std::exception&) {
+            append_list(result.review_reason, "CUESHEET structure (foobar2000 parser)");
+        }
+        if (!result.review_reason.empty()) result.status = physical_audit_status::review;
+        return result;
+    }
 
     // Do not select or parse one member of ambiguous Cue metadata. Retain the
     // real physical values and missing-field assessment for the review row.

@@ -39,6 +39,22 @@ EXPECTED = {
     "cue_tag_multiple_empty_physical": "REVIEW",
     "cue_tag_empty": "REVIEW",
     "cue_tag_whitespace": "REVIEW",
+    "cue_structure_no_globals": "OK",
+    "cue_structure_two_tracks": "OK",
+    "cue_structure_multifile_reset": "OK",
+    "cue_structure_pregap": "OK",
+    "cue_structure_no_tracks": "REVIEW",
+    "cue_structure_no_file": "REVIEW",
+    "cue_structure_bad_file_type": "REVIEW",
+    "cue_structure_no_index": "REVIEW",
+    "cue_structure_unknown_item": "REVIEW",
+    "cue_structure_duplicate_track": "REVIEW",
+    "cue_structure_descending_tracks": "REVIEW",
+    "cue_structure_bad_index_order": "REVIEW",
+    "cue_structure_no_audio": "REVIEW",
+    "cue_structure_no_tracks_empty_physical": "REVIEW",
+    "cue_structure_no_tracks_incomplete": "REVIEW",
+    "cue_structure_no_tracks_mismatch": "REVIEW",
 }
 
 
@@ -78,7 +94,7 @@ def main() -> None:
     for case, status in EXPECTED.items():
         for suffix in ("status", "missing", "differences", "review"):
             expected_keys.add(f"{case}_{suffix}")
-        if case.startswith("cue_tag_"):
+        if case.startswith(("cue_tag_", "cue_structure_")):
             for suffix in ("artist", "album_artist", "album", "date", "genre",
                            "cue_artist", "cue_album", "cue_date", "cue_genre"):
                 expected_keys.add(f"{case}_{suffix}")
@@ -168,6 +184,39 @@ def main() -> None:
             require(rows[f"{case}_differences"] == "GENRE", "Unique Cue comparison stopped working")
         else:
             empty(case, "differences")
+    for case in (c for c in EXPECTED if c.startswith("cue_structure_")):
+        no_physical = case.endswith("_empty_physical")
+        expected_fields = {
+            "artist": "",
+            "album_artist": "" if no_physical else "Audit Artist",
+            "album": "" if no_physical else "Audit Album",
+            "date": "" if no_physical or case.endswith("_incomplete") else "2026",
+            "genre": "" if no_physical else "House" if case.endswith("_mismatch") else "Trance",
+        }
+        for field, value in expected_fields.items():
+            require(rows[f"{case}_{field}"] == value, f"{case}: lost physical {field}")
+        for field, value in (("cue_artist", "Audit Artist"), ("cue_album", "Audit Album"),
+                             ("cue_date", "2026"), ("cue_genre", "Trance")):
+            require(rows[f"{case}_{field}"] == ("" if case == "cue_structure_no_globals" else value),
+                    f"{case}: lost global Cue comparison {field}")
+        if EXPECTED[case] == "OK":
+            empty(case, "review")
+        else:
+            reason = "CUESHEET has no audio tracks" if case.startswith("cue_structure_no_tracks") or (
+                case == "cue_structure_no_audio") else "CUESHEET structure (foobar2000 parser)"
+            require(rows[f"{case}_review"] == reason, f"{case}: wrong native Cue review reason")
+        if no_physical:
+            require(rows[f"{case}_missing"] == "ARTIST / ALBUM ARTIST, ALBUM, DATE, GENRE",
+                    f"{case}: lost physical completeness")
+        elif case.endswith("_incomplete"):
+            require(rows[f"{case}_missing"] == "DATE", f"{case}: lost missing DATE")
+        else:
+            empty(case, "missing")
+        if case.endswith("_mismatch"):
+            require(rows[f"{case}_differences"] == "GENRE", f"{case}: lost GENRE difference")
+        else:
+            empty(case, "differences")
+    print("REAL_HOST_PHYSICAL_AUDIT_CUE_STRUCTURE=PASS")
     print("REAL_HOST_PHYSICAL_AUDIT_CUE_CARDINALITY=PASS")
     print("REAL_HOST_PHYSICAL_AUDIT_CLASSIFIER_PRECEDENCE=PASS")
     print("REAL_HOST_PHYSICAL_AUDIT_NO_GLOBAL_CUE_VECTORS=PASS")

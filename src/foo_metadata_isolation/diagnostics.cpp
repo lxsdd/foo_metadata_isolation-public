@@ -624,6 +624,66 @@ void run_physical_audit_classifier_probe(const char* report_source_path) {
     append_cue_case("cue_tag_empty", empty_cue);
     empty_cue.meta_set("CUESHEET", " \t\r\n");
     append_cue_case("cue_tag_whitespace", empty_cue);
+    // Exercise the same physical-CUESHEET entry point as the real scanner.
+    // These are SDK parser cases, not the writer's single-timeline grammar.
+    const auto append_structure_case = [&](const char* name, const std::string& text) {
+        file_info_impl info;
+        fill_complete(info);
+        info.meta_set("CUESHEET", text.c_str());
+        append_cue_case(name, info);
+    };
+    const std::string second_track =
+        "  TRACK 02 AUDIO\r\n"
+        "    INDEX 01 00:01:00\r\n";
+    append_structure_case("cue_structure_no_globals", track_only_cue);
+    append_structure_case("cue_structure_two_tracks", cue + second_track);
+    append_structure_case("cue_structure_multifile_reset",
+        cue + "FILE \"second.wav\" WAVE\r\n"
+              "  TRACK 02 AUDIO\r\n"
+              "    INDEX 01 00:00:00\r\n");
+    std::string pregap_cue = cue;
+    const size_t index01 = cue.find("    INDEX 01 00:00:00");
+    if (index01 == std::string::npos) {
+        throw pfc::exception("Synthetic Cue structure fixture has no INDEX anchor");
+    }
+    pregap_cue.replace(index01, std::string("    INDEX 01 00:00:00").size(),
+        "    PREGAP 00:01:00\r\n    INDEX 01 00:02:00");
+    append_structure_case("cue_structure_pregap", pregap_cue);
+    const std::string no_tracks = cue.substr(0, cue.find("  TRACK 01 AUDIO"));
+    append_structure_case("cue_structure_no_tracks", no_tracks);
+    std::string no_file = cue;
+    no_file.erase(before_file, std::string("FILE \"dummy.wav\" WAVE\r\n").size());
+    append_structure_case("cue_structure_no_file", no_file);
+    std::string bad_file = cue;
+    bad_file.replace(before_file, std::string("FILE \"dummy.wav\" WAVE").size(),
+        "FILE \"dummy.wav\" UNKNOWN");
+    append_structure_case("cue_structure_bad_file_type", bad_file);
+    append_structure_case("cue_structure_no_index", cue.substr(0, index01));
+    append_structure_case("cue_structure_unknown_item", cue + "UNKNOWN item\r\n");
+    append_structure_case("cue_structure_duplicate_track",
+        cue + "  TRACK 01 AUDIO\r\n    INDEX 01 00:01:00\r\n");
+    std::string descending_tracks = cue + second_track;
+    descending_tracks.replace(descending_tracks.find("TRACK 01 AUDIO"),
+        std::string("TRACK 01 AUDIO").size(), "TRACK 03 AUDIO");
+    append_structure_case("cue_structure_descending_tracks", descending_tracks);
+    std::string bad_indexes = cue;
+    bad_indexes.insert(index01, "    INDEX 00 00:01:00\r\n");
+    append_structure_case("cue_structure_bad_index_order", bad_indexes);
+    std::string no_audio = cue;
+    no_audio.replace(no_audio.find("TRACK 01 AUDIO"),
+        std::string("TRACK 01 AUDIO").size(), "TRACK 01 MODE1/2352");
+    append_structure_case("cue_structure_no_audio", no_audio);
+    file_info_impl structure_empty;
+    structure_empty.meta_set("CUESHEET", no_tracks.c_str());
+    append_cue_case("cue_structure_no_tracks_empty_physical", structure_empty);
+    file_info_impl structure_incomplete;
+    fill_complete(structure_incomplete);
+    structure_incomplete.meta_remove_field("DATE");
+    structure_incomplete.meta_set("CUESHEET", no_tracks.c_str());
+    append_cue_case("cue_structure_no_tracks_incomplete", structure_incomplete);
+    structure_incomplete.meta_set("DATE", "2026");
+    structure_incomplete.meta_set("GENRE", "House");
+    append_cue_case("cue_structure_no_tracks_mismatch", structure_incomplete);
     report << "write_result=read_only_classifier\n";
     write_report(report_source_path, report);
 }
