@@ -120,17 +120,15 @@ void compare_field(
     std::string cue_value;
     const cue_compare_state cue_state =
         read_unique_global_cue_value(cue, canonical_field, cue_value);
-    if (cue_state == cue_compare_state::ambiguous) {
+    // Physical ambiguity does not depend on an optional global Cue value.
+    if (cue_state == cue_compare_state::ambiguous || physical.multivalue) {
+        if (cue_state == cue_compare_state::unique) cue_display = cue_value;
         append_list(review, display_name);
         return;
     }
     if (cue_state != cue_compare_state::unique) return;
     cue_display = cue_value;
     if (!physical.present) return;
-    if (physical.multivalue) {
-        append_list(review, display_name);
-        return;
-    }
     if (physical.single != cue_value) append_list(differences, display_name);
 }
 

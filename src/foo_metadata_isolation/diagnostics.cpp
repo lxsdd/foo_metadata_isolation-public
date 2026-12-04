@@ -557,6 +557,33 @@ void run_physical_audit_classifier_probe(const char* report_source_path) {
     append_case(report, "mismatch_incomplete",
                 assess_physical_metadata(mismatch_incomplete, cue));
 
+    // Missing global Cue directives must not hide physical vector ambiguity.
+    // Track-level performer/title remain present, but are never album globals.
+    const std::string track_only_cue = cue.substr(before_file);
+    append_case(report, "no_globals_single", assess_physical_metadata(complete, track_only_cue));
+    append_case(report, "no_globals_empty", assess_physical_metadata(empty, track_only_cue));
+    append_case(report, "no_globals_different_single", assess_physical_metadata(mismatch, track_only_cue));
+    const char* vector_fields[] = { "ALBUM ARTIST", "ALBUM", "DATE", "GENRE" };
+    const char* vector_cases[] = { "no_globals_artist_vector", "no_globals_album_vector",
+        "no_globals_date_vector", "no_globals_genre_vector" };
+    for (size_t field = 0; field < 4; ++field) {
+        file_info_impl vector;
+        fill_complete(vector);
+        vector.meta_add_value(vector.meta_find(vector_fields[field]), "Second physical value");
+        append_case(report, vector_cases[field], assess_physical_metadata(vector, track_only_cue));
+    }
+    file_info_impl fallback_vector;
+    fill_complete(fallback_vector);
+    fallback_vector.meta_remove_field("ALBUM ARTIST");
+    const size_t fallback_artist = fallback_vector.meta_set("ARTIST", "Audit Artist");
+    fallback_vector.meta_add_value(fallback_artist, "Second artist");
+    append_case(report, "no_globals_fallback_vector", assess_physical_metadata(fallback_vector, track_only_cue));
+    file_info_impl unused_artist_vector;
+    fill_complete(unused_artist_vector);
+    const size_t unused_artist = unused_artist_vector.meta_set("ARTIST", "Track artist one");
+    unused_artist_vector.meta_add_value(unused_artist, "Track artist two");
+    append_case(report, "no_globals_unused_artist_vector", assess_physical_metadata(unused_artist_vector, track_only_cue));
+    append_case(report, "no_globals_vector_incomplete", assess_physical_metadata(review_incomplete, track_only_cue));
     report << "write_result=read_only_classifier\n";
     write_report(report_source_path, report);
 }

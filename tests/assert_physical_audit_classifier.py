@@ -19,6 +19,16 @@ EXPECTED = {
     "review_incomplete": "REVIEW",
     "review_empty_cue_ambiguous": "REVIEW",
     "mismatch_incomplete": "INCOMPLETE",
+    "no_globals_single": "OK",
+    "no_globals_empty": "EMPTY",
+    "no_globals_different_single": "OK",
+    "no_globals_artist_vector": "REVIEW",
+    "no_globals_album_vector": "REVIEW",
+    "no_globals_date_vector": "REVIEW",
+    "no_globals_genre_vector": "REVIEW",
+    "no_globals_fallback_vector": "REVIEW",
+    "no_globals_unused_artist_vector": "OK",
+    "no_globals_vector_incomplete": "REVIEW",
 }
 
 
@@ -89,7 +99,28 @@ def main() -> None:
     contains("review_empty_cue_ambiguous", "review", "GENRE")
     contains("mismatch_incomplete", "missing", "DATE")
     contains("mismatch_incomplete", "differences", "GENRE")
+    for case in ("no_globals_single", "no_globals_different_single", "no_globals_unused_artist_vector"):
+        for suffix in ("missing", "differences", "review"):
+            empty(case, suffix)
+    for case, reason in (
+        ("no_globals_artist_vector", "ARTIST / ALBUM ARTIST"),
+        ("no_globals_album_vector", "ALBUM"),
+        ("no_globals_date_vector", "DATE"),
+        ("no_globals_genre_vector", "GENRE"),
+        ("no_globals_fallback_vector", "ARTIST / ALBUM ARTIST"),
+        ("no_globals_vector_incomplete", "GENRE"),
+    ):
+        require(rows[f"{case}_review"] == reason, f"{case}: wrong physical review reason")
+        empty(case, "differences")
+        if case != "no_globals_vector_incomplete":
+            empty(case, "missing")
+    contains("no_globals_vector_incomplete", "missing", "DATE")
+    contains("no_globals_empty", "missing", "ARTIST / ALBUM ARTIST")
+    contains("no_globals_empty", "missing", "DATE")
+    empty("no_globals_empty", "review")
+    empty("no_globals_empty", "differences")
     print("REAL_HOST_PHYSICAL_AUDIT_CLASSIFIER_PRECEDENCE=PASS")
+    print("REAL_HOST_PHYSICAL_AUDIT_NO_GLOBAL_CUE_VECTORS=PASS")
 
 
 if __name__ == "__main__":
