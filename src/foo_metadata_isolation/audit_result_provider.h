@@ -44,6 +44,13 @@ public:
             if (!IsWindowEnabled(window)) return false;
         return true;
     }
+    HRESULT action_status() const noexcept {
+        if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (!enabled()) return UIA_E_ELEMENTNOTENABLED;
+        // A live but hidden list (or hidden ancestor) is not an input target.
+        // Offscreen rows in a visible list remain navigable/scrollable.
+        return IsWindowVisible(hwnd_) ? S_OK : UIA_E_INVALIDOPERATION;
+    }
     void invalidate();
     void remember(AuditResultRow* row) { live_rows_.push_back(row); }
     void forget(AuditResultRow* row) {
@@ -142,10 +149,10 @@ public:
         return available() ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
     }
     IFACEMETHODIMP SetFocus() override {
-        if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (!enabled()) return UIA_E_ELEMENTNOTENABLED;
+        const HRESULT status = action_status();
+        if (FAILED(status)) return status;
         ::SetFocus(hwnd_);
-        return available() ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
+        return action_status();
     }
     IFACEMETHODIMP get_FragmentRoot(IRawElementProviderFragmentRoot** result) override {
         if (!result) return E_POINTER;
@@ -333,17 +340,19 @@ public:
         return available() ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
     }
     IFACEMETHODIMP SetFocus() override {
-        if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
+        HRESULT status = action_status();
+        if (FAILED(status)) return status;
         const HWND list = owner_->window();
-        if (!owner_->enabled()) return UIA_E_ELEMENTNOTENABLED;
         const BOOL visible = ListView_EnsureVisible(list, index_, FALSE);
-        if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
+        status = action_status();
+        if (FAILED(status)) return status;
         if (!visible) return UIA_E_INVALIDOPERATION;
         ::SetFocus(list);
-        if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
+        status = action_status();
+        if (FAILED(status)) return status;
         ListView_SetItemState(list, index_, LVIS_FOCUSED, LVIS_FOCUSED);
-        // Native notifications can synchronously rebuild/sort the list.
-        return available() ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
+        // Native notifications can rebuild, hide or disable the input target.
+        return action_status();
     }
     IFACEMETHODIMP get_FragmentRoot(IRawElementProviderFragmentRoot** result) override {
         if (!result) return E_POINTER;
@@ -352,16 +361,15 @@ public:
         return owner_->get_FragmentRoot(result);
     }
     IFACEMETHODIMP ScrollIntoView() override {
-        if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
-        const HWND list = owner_->window();
-        if (!owner_->enabled()) return UIA_E_ELEMENTNOTENABLED;
-        if (!IsWindowVisible(list)) return UIA_E_INVALIDOPERATION;
+        HRESULT status = action_status();
+        if (FAILED(status)) return status;
         // Native scrolling only. Do not select/focus a result or open physical
         // Properties merely because an accessibility client requests visibility.
-        if (!ListView_EnsureVisible(list, index_, FALSE)) return UIA_E_INVALIDOPERATION;
-        // Scrolling can notify external accessibility clients. Recheck identity
-        // after that native call before reporting success for this generation.
-        return available() ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
+        const BOOL visible = ListView_EnsureVisible(owner_->window(), index_, FALSE);
+        // Scrolling can notify clients. Recheck identity and input eligibility.
+        status = action_status();
+        if (FAILED(status)) return status;
+        return visible ? S_OK : UIA_E_INVALIDOPERATION;
     }
     IFACEMETHODIMP Select() override { return change_selection(true, true); }
     IFACEMETHODIMP AddToSelection() override { return change_selection(true, false); }
@@ -380,20 +388,24 @@ public:
         return owner_->QueryInterface(__uuidof(IRawElementProviderSimple), reinterpret_cast<void**>(result));
     }
 private:
+    HRESULT action_status() const {
+        return available() ? owner_->action_status() : UIA_E_ELEMENTNOTAVAILABLE;
+    }
     HRESULT change_selection(bool selected, bool replace) {
-        if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
+        HRESULT status = action_status();
+        if (FAILED(status)) return status;
         const HWND list = owner_->window();
-        if (!owner_->enabled()) return UIA_E_ELEMENTNOTENABLED;
         if (replace) {
             ListView_SetItemState(list, -1, 0, LVIS_SELECTED);
             // Clearing the previous selection synchronously notifies the real
             // dialog and accessibility listeners. Never apply the cached index
             // to a new generation if one of those callbacks rebuilt the rows.
-            if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
+            status = action_status();
+            if (FAILED(status)) return status;
         }
         // LVN_ITEMCHANGED uses the original production detail/button handler.
         ListView_SetItemState(list, index_, selected ? LVIS_SELECTED : 0, LVIS_SELECTED);
-        return available() ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
+        return action_status();
     }
     Microsoft::WRL::ComPtr<AuditResultList> owner_;
     std::uint64_t generation_;

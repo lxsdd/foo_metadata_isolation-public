@@ -163,6 +163,138 @@ function Assert-AuditUiaDisabledActions {
   Write-Host 'PRODUCTION_AUDIT_UIA_DISABLED_ANCESTOR_ACTIONS_RECOVERY=PASS'
 }
 
+function Assert-AuditUiaInactiveAction {
+  param([scriptblock]$Action, [string]$State, [bool]$AllowRootAcknowledgement=$false)
+  $rejected=$false
+  try {& $Action}
+  catch {
+    $failure=$_.Exception
+    while($null -ne $failure){
+      if(($State -eq 'Hidden' -and
+          ($failure -is [InvalidOperationException] -or $failure.HResult -eq -2146233079)) -or
+         ($State -eq 'Disabled' -and
+          $failure -is [System.Windows.Automation.ElementNotEnabledException])){
+        $rejected=$true;break
+      }
+      $failure=$failure.InnerException
+    }
+    if(-not $rejected){throw}
+  }
+  # UIA may route an HWND-root SetFocus through its native proxy. No effect is
+  # allowed in that case; virtual row/pattern requests must explicitly reject.
+  if(-not $rejected -and -not $AllowRootAcknowledgement){
+    throw "$State original Audit action did not reject: $($Action.ToString().Trim())"
+  }
+}
+
+function Assert-AuditUiaHiddenActions {
+  param([IntPtr]$Dialog, $List, $Rows)
+  $listHwnd=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
+  $detail=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1212)
+  $first=$Rows[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $other=$Rows[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $scroll=$Rows[1].GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern)
+  $identities=@($Rows | ForEach-Object {$_.GetRuntimeId() -join ','})
+  $leaf=[regex]::Match($Rows[0].Current.Name,'track-0[12]\.mp3').Value
+  foreach($hiddenWindow in @($listHwnd,$Dialog)){
+    $first.Select()
+    [void][MetadataIsolationWindowLocator]::SendMessage($Dialog,0x0028,$detail,[IntPtr]::new(1))
+    $nativeDetail=[MetadataIsolationWindowLocator]::ReadEditText($detail)
+    try {
+      [void][MetadataIsolationWindowLocator]::ShowWindow($hiddenWindow,0)
+      if([MetadataIsolationWindowLocator]::IsWindowVisible($hiddenWindow) -or
+         [MetadataIsolationWindowLocator]::IsWindowVisible($listHwnd)){
+        throw 'Original Audit input target did not become effectively hidden'
+      }
+      # Hiding does not disable or invalidate the native HWND/result identity.
+      if(-not $List.Current.IsEnabled -or -not $Rows[0].Current.IsEnabled -or
+         -not $Rows[0].Current.IsOffscreen -or -not $Rows[1].Current.IsOffscreen){
+        throw 'Hidden Audit fixture lost enabled state or still exposes onscreen rows'
+      }
+      $focus=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
+      $focusedItem=[MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1))
+      $scrollState=[MetadataIsolationAuditKeyboard]::VerticalScrollState($listHwnd) -join ','
+      $editEnabled=[MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog)
+      $containerFocus={ $List.SetFocus() }
+      foreach($action in @(
+          { $other.Select() }, { $other.AddToSelection() }, { $first.RemoveFromSelection() },
+          { $Rows[1].SetFocus() }, $containerFocus, { $scroll.ScrollIntoView() })){
+        Assert-AuditUiaInactiveAction $action 'Hidden' ([object]::ReferenceEquals($action,$containerFocus))
+        if([MetadataIsolationWindowLocator]::IsWindowVisible($hiddenWindow) -or
+           -not $first.Current.IsSelected -or $other.Current.IsSelected -or
+           [MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1 -or
+           [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $nativeDetail -or
+           [MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog) -ne $editEnabled -or
+           [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $focus -or
+           [MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1)) -ne $focusedItem -or
+           ([MetadataIsolationAuditKeyboard]::VerticalScrollState($listHwnd) -join ',') -cne $scrollState){
+          throw 'Hidden UIA action changed native visibility, selection, detail, edit eligibility, focus or scroll'
+        }
+      }
+    } finally {
+      [void][MetadataIsolationWindowLocator]::ShowWindow($hiddenWindow,8) # SW_SHOWNA
+    }
+    if(-not [MetadataIsolationWindowLocator]::IsWindowVisible($listHwnd) -or
+       ($Rows[0].GetRuntimeId() -join ',') -cne $identities[0] -or
+       ($Rows[1].GetRuntimeId() -join ',') -cne $identities[1]){
+      throw 'Native Audit show recovery lost the original UIA result identities'
+    }
+    $List.SetFocus()
+    if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $listHwnd){
+      throw 'Re-shown Audit container focus did not reach the native list'
+    }
+    $Rows[1].SetFocus()
+    if(-not $Rows[1].Current.HasKeyboardFocus){throw 'Re-shown Audit row focus failed'}
+    $scroll.ScrollIntoView()
+    Assert-AuditUiaSelection $Dialog $Rows[0] $leaf
+  }
+  Write-Host 'PRODUCTION_AUDIT_UIA_HIDDEN_ANCESTOR_ACTIONS_RECOVERY=PASS'
+}
+
+function Assert-AuditUiaEligibilityReentry {
+  param([IntPtr]$Dialog, $List, $Rows)
+  $listHwnd=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
+  $detail=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1212)
+  $first=$Rows[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $other=$Rows[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $identities=@($Rows | ForEach-Object {$_.GetRuntimeId() -join ','})
+  $leaf=[regex]::Match($Rows[0].Current.Name,'track-0[12]\.mp3').Value
+  foreach($mode in @(3,4)){
+    $first.Select()
+    [void][MetadataIsolationWindowLocator]::SendMessage($Dialog,0x0028,$detail,[IntPtr]::new(1))
+    if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $detail){
+      throw 'Original eligibility reentry fixture could not focus read-only detail'
+    }
+    try {
+      [MetadataIsolationWindowLocator]::ArmActionReentry($Dialog,$mode)
+      $state=if($mode -eq 3){'Hidden'}else{'Disabled'}
+      Assert-AuditUiaInactiveAction { $other.Select() } $state
+      if(($mode -eq 3 -and [MetadataIsolationWindowLocator]::IsWindowVisible($listHwnd)) -or
+         ($mode -eq 4 -and [MetadataIsolationWindowLocator]::IsWindowEnabled($listHwnd))){
+        throw 'Original notification did not change Audit input eligibility'
+      }
+      # Clearing the original selection was valid before the callback. Applying
+      # the cached second-row index after that callback must never happen.
+      if($first.Current.IsSelected -or $other.Current.IsSelected -or
+         [MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 0 -or
+         [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne 'No result selected.' -or
+         [MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog) -or
+         [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $detail){
+        throw 'UIA continued physical selection after native eligibility changed'
+      }
+    } finally {
+      [void][MetadataIsolationWindowLocator]::ShowWindow($listHwnd,8)
+      [void][MetadataIsolationWindowLocator]::EnableWindow($listHwnd,$true)
+    }
+    if(($Rows[0].GetRuntimeId() -join ',') -cne $identities[0] -or
+       ($Rows[1].GetRuntimeId() -join ',') -cne $identities[1]){
+      throw 'Input eligibility reentry unexpectedly replaced physical result identities'
+    }
+    Assert-AuditUiaSelection $Dialog $Rows[0] $leaf
+  }
+  Write-Host 'PRODUCTION_AUDIT_UIA_ELIGIBILITY_REENTRY_RECOVERY=PASS'
+}
+
 function Assert-AuditUiaInterruptedAction {
   param([scriptblock]$Action)
   $rejected=$false

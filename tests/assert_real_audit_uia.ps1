@@ -753,6 +753,8 @@ if(-not $recoveredFocus.Current.HasKeyboardFocus){throw 'Fresh UIA focus did not
 Assert-AuditUiaSelection $window $recoveredFocus $selectedLeaf
 Write-Host 'PRODUCTION_AUDIT_UIA_FOCUS_REENTRY_RECOVERY=PASS'
 Assert-AuditUiaDisabledActions $window $uiList $pair
+Assert-AuditUiaHiddenActions $window $uiList $pair
+Assert-AuditUiaEligibilityReentry $window $uiList $pair
 Assert-AuditUiaHitTesting $window $uiList $pair
 $firstPattern=$pair[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
 $otherPattern=$pair[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)

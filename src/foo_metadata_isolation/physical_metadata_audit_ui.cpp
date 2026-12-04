@@ -1533,9 +1533,9 @@ public:
             case LVN_ITEMCHANGED:
                 if (!m_refreshing_list) {
 #if defined(FB2K_ENABLE_TEST_PROBES)
-                    // Enter the actual production sort/rebuild from inside an
-                    // original native notification, while the UIA call is still
-                    // on the stack. Restricted to the disposable two-file test.
+                    // Change native eligibility or enter the real sort/rebuild
+                    // during the UIA call's original LVN_ITEMCHANGED callback.
+                    // Restricted to the disposable two-file test.
                     const auto* change = reinterpret_cast<NMLISTVIEW*>(header);
                     const bool deselected = (change->uOldState & LVIS_SELECTED) &&
                         !(change->uNewState & LVIS_SELECTED);
@@ -1546,6 +1546,12 @@ public:
                         m_test_action_reentry = 0;
                         on_column_click(audit_valid_sort_column(g_cfg_audit_sort_col));
                         return 0;
+                    }
+                    if (deselected && (m_test_action_reentry == 3 || m_test_action_reentry == 4)) {
+                        const int mode = m_test_action_reentry;
+                        m_test_action_reentry = 0;
+                        if (mode == 3) ShowWindow(m_list, SW_HIDE);
+                        else EnableWindow(m_list, FALSE);
                     }
 #endif
                     update_edit_enabled();
@@ -1704,7 +1710,7 @@ public:
                 wcscmp(actions, L"true") == 0 &&
                 GetEnvironmentVariableW(L"RUNNER_TEMP", runner_temp, 2) > 0 &&
                 !self->m_scan && self->m_rows.size() == 2 &&
-                (w_param == 1 || w_param == 2)) {
+                (w_param >= 1 && w_param <= 4)) {
                 self->m_test_action_reentry = static_cast<int>(w_param);
                 SetWindowLongPtrW(window, DWLP_MSGRESULT, TRUE);
                 return TRUE;
