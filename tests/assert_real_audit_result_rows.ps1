@@ -1,5 +1,79 @@
 # Dot-sourced by the original real-host Audit test after its independent
 # native EDIT/MSAA oracles have been loaded. Never mock UIA or application rows.
+function Assert-AuditUiaDisabledActions {
+  param([IntPtr]$Dialog, $List, $Rows)
+  $listHwnd=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
+  $detail=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1212)
+  $first=$Rows[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $other=$Rows[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $scroll=$Rows[1].GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern)
+  $identities=@($Rows | ForEach-Object {$_.GetRuntimeId() -join ','})
+  $leaf=[regex]::Match($Rows[0].Current.Name,'track-0[12]\.mp3').Value
+  foreach($disabledWindow in @($listHwnd,$Dialog)){
+    $first.Select()
+    $Rows[0].SetFocus()
+    $nativeDetail=[MetadataIsolationWindowLocator]::ReadEditText($detail)
+    try {
+      [void][MetadataIsolationWindowLocator]::EnableWindow($disabledWindow,$false)
+      if([MetadataIsolationWindowLocator]::IsWindowEnabled($disabledWindow)){
+        throw 'Original native Audit window did not enter the disabled state'
+      }
+      # Disabling the dialog must leave the child's own enabled style intact;
+      # otherwise this would only retest the direct-control guard.
+      if($disabledWindow -eq $Dialog -and
+         -not [MetadataIsolationWindowLocator]::IsWindowEnabled($listHwnd)){
+        throw 'Ancestor-disable fixture unexpectedly disabled the child itself'
+      }
+      if($List.Current.IsEnabled -or $Rows[0].Current.IsEnabled -or $Rows[1].Current.IsEnabled){
+        throw 'UIA Audit results advertise enabled input through a disabled native ancestor'
+      }
+      $focus=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
+      $focusedItem=[MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1))
+      $scrollState=[MetadataIsolationAuditKeyboard]::VerticalScrollState($listHwnd) -join ','
+      foreach($action in @(
+          { $other.Select() }, { $other.AddToSelection() }, { $first.RemoveFromSelection() },
+          { $Rows[1].SetFocus() }, { $List.SetFocus() }, { $scroll.ScrollIntoView() })){
+        $rejected=$false
+        try {& $action}
+        catch {
+          $failure=$_.Exception
+          while($null -ne $failure){
+            if($failure -is [System.Windows.Automation.ElementNotEnabledException]){$rejected=$true;break}
+            $failure=$failure.InnerException
+          }
+          if(-not $rejected){throw}
+        }
+        if(-not $rejected){throw 'UIA action succeeded while the original Audit input was disabled'}
+        if(-not $first.Current.IsSelected -or $other.Current.IsSelected -or
+           [MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1 -or
+           [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $nativeDetail -or
+           [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $focus -or
+           [MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1)) -ne $focusedItem -or
+           ([MetadataIsolationAuditKeyboard]::VerticalScrollState($listHwnd) -join ',') -cne $scrollState){
+          throw 'Rejected disabled UIA action changed native physical selection, detail, focus or scroll'
+        }
+      }
+    } finally {
+      [void][MetadataIsolationWindowLocator]::EnableWindow($disabledWindow,$true)
+    }
+    if(-not $List.Current.IsEnabled -or -not $Rows[0].Current.IsEnabled -or
+       -not $Rows[1].Current.IsEnabled -or
+       ($Rows[0].GetRuntimeId() -join ',') -cne $identities[0] -or
+       ($Rows[1].GetRuntimeId() -join ',') -cne $identities[1]){
+      throw 'Native Audit enable recovery lost the original UIA result identities'
+    }
+    $List.SetFocus()
+    if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $listHwnd){
+      throw 'Re-enabled UIA container focus did not reach the actual native Audit list'
+    }
+    $Rows[1].SetFocus()
+    if(-not $Rows[1].Current.HasKeyboardFocus){throw 'Re-enabled original row focus failed'}
+    $scroll.ScrollIntoView()
+    Assert-AuditUiaSelection $Dialog $Rows[0] $leaf
+  }
+  Write-Host 'PRODUCTION_AUDIT_UIA_DISABLED_ANCESTOR_ACTIONS_RECOVERY=PASS'
+}
+
 function Assert-AuditUiaInterruptedAction {
   param([scriptblock]$Action)
   $rejected=$false

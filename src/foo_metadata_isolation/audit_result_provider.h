@@ -36,6 +36,14 @@ public:
     std::uint64_t instance() const noexcept { return instance_; }
     const std::vector<item>& items() const noexcept { return items_; }
     bool available() const noexcept { return hwnd_ && IsWindow(hwnd_); }
+    bool enabled() const noexcept {
+        if (!available()) return false;
+        // IsWindowEnabled tests only this HWND's disabled style. Native input
+        // also respects disabled ancestors. GA_PARENT excludes popup owners.
+        for (HWND window = hwnd_; window; window = GetAncestor(window, GA_PARENT))
+            if (!IsWindowEnabled(window)) return false;
+        return true;
+    }
     void invalidate();
     void remember(AuditResultRow* row) { live_rows_.push_back(row); }
     void forget(AuditResultRow* row) {
@@ -95,7 +103,7 @@ public:
                    property == UIA_IsKeyboardFocusablePropertyId ||
                    property == UIA_IsEnabledPropertyId) {
             result->vt = VT_BOOL;
-            result->boolVal = (property != UIA_IsEnabledPropertyId || IsWindowEnabled(hwnd_))
+            result->boolVal = (property != UIA_IsEnabledPropertyId || enabled())
                 ? VARIANT_TRUE : VARIANT_FALSE;
         }
         return S_OK;
@@ -135,8 +143,9 @@ public:
     }
     IFACEMETHODIMP SetFocus() override {
         if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (!enabled()) return UIA_E_ELEMENTNOTENABLED;
         ::SetFocus(hwnd_);
-        return S_OK;
+        return available() ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
     }
     IFACEMETHODIMP get_FragmentRoot(IRawElementProviderFragmentRoot** result) override {
         if (!result) return E_POINTER;
@@ -233,7 +242,7 @@ public:
                    property == UIA_HasKeyboardFocusPropertyId ||
                    property == UIA_IsOffscreenPropertyId) {
             bool value = true;
-            if (property == UIA_IsEnabledPropertyId) value = IsWindowEnabled(owner_->window()) != FALSE;
+            if (property == UIA_IsEnabledPropertyId) value = owner_->enabled();
             if (property == UIA_HasKeyboardFocusPropertyId)
                 value = ::GetFocus() == owner_->window() &&
                     (ListView_GetItemState(owner_->window(), index_, LVIS_FOCUSED) != 0);
@@ -305,7 +314,7 @@ public:
     IFACEMETHODIMP SetFocus() override {
         if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
         const HWND list = owner_->window();
-        if (!IsWindowEnabled(list)) return UIA_E_ELEMENTNOTENABLED;
+        if (!owner_->enabled()) return UIA_E_ELEMENTNOTENABLED;
         const BOOL visible = ListView_EnsureVisible(list, index_, FALSE);
         if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
         if (!visible) return UIA_E_INVALIDOPERATION;
@@ -324,7 +333,7 @@ public:
     IFACEMETHODIMP ScrollIntoView() override {
         if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
         const HWND list = owner_->window();
-        if (!IsWindowEnabled(list)) return UIA_E_ELEMENTNOTENABLED;
+        if (!owner_->enabled()) return UIA_E_ELEMENTNOTENABLED;
         if (!IsWindowVisible(list)) return UIA_E_INVALIDOPERATION;
         // Native scrolling only. Do not select/focus a result or open physical
         // Properties merely because an accessibility client requests visibility.
@@ -353,7 +362,7 @@ private:
     HRESULT change_selection(bool selected, bool replace) {
         if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
         const HWND list = owner_->window();
-        if (!IsWindowEnabled(list)) return UIA_E_ELEMENTNOTENABLED;
+        if (!owner_->enabled()) return UIA_E_ELEMENTNOTENABLED;
         if (replace) {
             ListView_SetItemState(list, -1, 0, LVIS_SELECTED);
             // Clearing the previous selection synchronously notifies the real
