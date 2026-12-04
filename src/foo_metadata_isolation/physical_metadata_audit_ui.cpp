@@ -1680,7 +1680,9 @@ public:
                 SAFEARRAY* identity = nullptr;
                 hr = hit->GetRuntimeId(&identity);
                 if (FAILED(hr)) return hr;
-                if (!identity) return -1; // HWND fragment root, not a result.
+                // A fixed positive wire code avoids pointer-width extension
+                // of a negative LRESULT across Win32 host / x64 observer.
+                if (!identity) return 0x10000; // Root, distinct from rows 1..48.
                 LONG lower = 0, upper = 0, index = -1;
                 if (SafeArrayGetDim(identity) != 1 ||
                     FAILED(SafeArrayGetLBound(identity, 1, &lower)) ||

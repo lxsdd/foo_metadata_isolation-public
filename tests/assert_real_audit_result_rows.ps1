@@ -34,9 +34,10 @@ function Assert-AuditUiaHitTesting {
     if($actual -ne $point.Expected){throw "Original fragment hit resolved a different physical row: expected=$($point.Expected), actual=$actual"}
   }
   # The native border/header belongs to the container, never a physical row.
-  if([MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x66,
-      [IntPtr]::new([int]$bounds.Left+1),[IntPtr]::new([int]$bounds.Top+1)).ToInt64() -ne -1){
-    throw 'Original Audit container border/header resolved as a physical result'
+  $containerHit=[MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x66,
+      [IntPtr]::new([int]$bounds.Left+1),[IntPtr]::new([int]$bounds.Top+1)).ToInt64()
+  if($containerHit -ne 0x10000){
+    throw "Original Audit container border/header did not resolve as root: actual=$containerHit"
   }
   # Directly query the original fragment: global AutomationElement.FromPoint
   # routes outside HWNDs elsewhere and cannot detect an overreaching provider.
