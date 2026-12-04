@@ -458,6 +458,20 @@ inline HRESULT AuditResultList::GetSelection(SAFEARRAY** result) {
 inline LRESULT CALLBACK audit_result_accessibility_proc(HWND hwnd, UINT message,
         WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR context) {
     auto* provider = reinterpret_cast<AuditResultList*>(context);
+    if (message == WM_SETFOCUS && FAILED(provider->action_status())) {
+        // UIA's HWND proxy can focus the native control before/without calling
+        // the fragment's SetFocus, even with ProviderOwnsSetFocus advertised.
+        // Keep a hidden/disabled result list out of the native keyboard path.
+        HWND previous = reinterpret_cast<HWND>(wp);
+        if (previous == hwnd || (previous &&
+            (!IsWindow(previous) || !IsWindowVisible(previous) ||
+             !IsWindowEnabled(previous) ||
+             GetWindowThreadProcessId(previous, nullptr) != GetCurrentThreadId())))
+            previous = nullptr;
+        ::SetFocus(previous);
+        if (::GetFocus() == hwnd) ::SetFocus(nullptr);
+        return 0;
+    }
     if (message == WM_GETOBJECT && static_cast<LONG>(lp) == UiaRootObjectId)
         return UiaReturnRawElementProvider(hwnd, wp, lp, provider);
     if (message == WM_NCDESTROY) {

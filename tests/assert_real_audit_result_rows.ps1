@@ -231,7 +231,7 @@ function Assert-AuditUiaHiddenActions {
         if(([MetadataIsolationAuditKeyboard]::VerticalScrollState($listHwnd) -join ',') -cne $scrollState){$changes+='scroll'}
         if($changes.Count){
           $scope=if($hiddenWindow -eq $Dialog){'dialog'}else{'list'}
-          throw "Hidden native invariants changed: scope=$scope; action=$($action.ToString().Trim()); fields=$($changes -join ', ')"
+          throw "Hidden native invariants changed: scope=$scope; action=$($action.ToString().Trim()); fields=$($changes -join ', '); expected_focus=$focus; actual_focus=$([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)); list=$listHwnd; detail=$detail"
         }
       }
     } finally {
