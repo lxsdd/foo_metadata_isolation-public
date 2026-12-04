@@ -113,6 +113,7 @@ constexpr UINT WM_AUDIT_PROGRESS = WM_APP + 0x62;
 constexpr UINT WM_AUDIT_DONE = WM_APP + 0x63;
 #if defined(FB2K_ENABLE_TEST_PROBES)
 constexpr UINT WM_AUDIT_TEST_LIBRARY_FAILURE = WM_APP + 0x64;
+constexpr UINT WM_AUDIT_TEST_ACTION_REENTRY = WM_APP + 0x65;
 #endif
 
 constexpr int k_filter_problems = 0;
@@ -1530,6 +1531,22 @@ public:
                 return 0;
             case LVN_ITEMCHANGED:
                 if (!m_refreshing_list) {
+#if defined(FB2K_ENABLE_TEST_PROBES)
+                    // Enter the actual production sort/rebuild from inside an
+                    // original native notification, while the UIA call is still
+                    // on the stack. Restricted to the disposable two-file test.
+                    const auto* change = reinterpret_cast<NMLISTVIEW*>(header);
+                    const bool deselected = (change->uOldState & LVIS_SELECTED) &&
+                        !(change->uNewState & LVIS_SELECTED);
+                    const bool focused = (change->uNewState & LVIS_FOCUSED) &&
+                        !(change->uOldState & LVIS_FOCUSED);
+                    if ((m_test_action_reentry == 1 && deselected) ||
+                        (m_test_action_reentry == 2 && focused)) {
+                        m_test_action_reentry = 0;
+                        on_column_click(audit_valid_sort_column(g_cfg_audit_sort_col));
+                        return 0;
+                    }
+#endif
                     update_edit_enabled();
                     if (m_result_provider)
                         m_result_provider->selection_changed(*reinterpret_cast<NMLISTVIEW*>(header));
@@ -1643,6 +1660,21 @@ public:
             self->close();
             return TRUE;
 #if defined(FB2K_ENABLE_TEST_PROBES)
+        case WM_AUDIT_TEST_ACTION_REENTRY: {
+            wchar_t actions[8] = {};
+            wchar_t runner_temp[2] = {};
+            if (GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, 8) == 4 &&
+                wcscmp(actions, L"true") == 0 &&
+                GetEnvironmentVariableW(L"RUNNER_TEMP", runner_temp, 2) > 0 &&
+                !self->m_scan && self->m_rows.size() == 2 &&
+                (w_param == 1 || w_param == 2)) {
+                self->m_test_action_reentry = static_cast<int>(w_param);
+                SetWindowLongPtrW(window, DWLP_MSGRESULT, TRUE);
+                return TRUE;
+            }
+            SetWindowLongPtrW(window, DWLP_MSGRESULT, FALSE);
+            return TRUE;
+        }
         case WM_AUDIT_TEST_LIBRARY_FAILURE: {
             wchar_t actions[8] = {};
             wchar_t runner_temp[2] = {};
@@ -1759,6 +1791,7 @@ private:
     bool m_pending_scan = false;
 #if defined(FB2K_ENABLE_TEST_PROBES)
     bool m_test_fail_next_library_enumeration = false;
+    int m_test_action_reentry = 0;
 #endif
     bool m_modeless_registered = false;
     bool m_refreshing_list = false;

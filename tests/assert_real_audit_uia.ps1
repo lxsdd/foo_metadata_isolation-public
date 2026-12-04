@@ -115,6 +115,10 @@ public static class MetadataIsolationWindowLocator {
     SendMessage(header,0x0201,new IntPtr(1),point);
     SendMessage(header,0x0202,IntPtr.Zero,point);
   }
+  public static void ArmActionReentry(IntPtr window,int mode) {
+    if(SendMessage(window,0x8000+0x65,new IntPtr(mode),IntPtr.Zero).ToInt64()!=1)
+      throw new InvalidOperationException("Disposable original Audit action reentry probe rejected");
+  }
   public static IntPtr FindOwned(int processId, string title) {
     IntPtr found=IntPtr.Zero;
     int count=0;
@@ -707,6 +711,45 @@ foreach($sort in 1..2){
   }
 }
 Write-Host 'PRODUCTION_AUDIT_UIA_TWO_PHYSICAL_ROWS_SORT_IDENTITY=PASS'
+# Force an original native notification to reenter the production sort while
+# the real UIA action is still on the stack. The cached index now names a
+# different physical file; it must not be used by the interrupted operation.
+$baselineNames=@($pair | ForEach-Object {$_.Current.Name})
+$baselineFirst=$pair[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+$baselineFirst.Select()
+$interruptedSelection=$pair[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+[MetadataIsolationWindowLocator]::ArmActionReentry($window,1)
+Assert-AuditUiaInterruptedAction { $interruptedSelection.Select() }
+$pair=Assert-AuditUiaRows $window $uiList 2 @('track-01.mp3','track-02.mp3')
+if($pair[0].Current.Name -cne $baselineNames[1] -or $pair[1].Current.Name -cne $baselineNames[0] -or
+   [MetadataIsolationWindowLocator]::SendMessage($ownedList,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 0 -or
+   [MetadataIsolationWindowLocator]::ReadEditText($detailHwnd) -cne 'No result selected.' -or
+   [MetadataIsolationWindowLocator]::PhysicalEditEnabled($window)){
+  throw 'Interrupted UIA Select retargeted the replacement row after native deselection reentry'
+}
+Assert-AuditUiaSelection $window $pair[0] ([regex]::Match($pair[0].Current.Name,'track-0[12]\.mp3').Value)
+Write-Host 'PRODUCTION_AUDIT_UIA_SELECTION_REENTRY_TARGET_FENCE=PASS'
+$baselineNames=@($pair | ForEach-Object {$_.Current.Name})
+$selectedLeaf=[regex]::Match($pair[0].Current.Name,'track-0[12]\.mp3').Value
+$pair[0].SetFocus()
+if(-not $pair[0].Current.HasKeyboardFocus -or
+   [MetadataIsolationAuditKeyboard]::FocusedControl($window) -ne $ownedList){
+  throw 'Normal original UIA row focus did not reach the native Audit ListView'
+}
+$interruptedFocus=$pair[1]
+[MetadataIsolationWindowLocator]::ArmActionReentry($window,2)
+Assert-AuditUiaInterruptedAction { $interruptedFocus.SetFocus() }
+$pair=Assert-AuditUiaRows $window $uiList 2 @('track-01.mp3','track-02.mp3')
+if($pair[0].Current.Name -cne $baselineNames[1] -or $pair[1].Current.Name -cne $baselineNames[0] -or
+   [MetadataIsolationWindowLocator]::SendMessage($ownedList,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1 -or
+   -not ([MetadataIsolationWindowLocator]::ReadEditText($detailHwnd)).Contains($selectedLeaf)){
+  throw 'Interrupted UIA focus changed the selected physical target during native reentry'
+}
+$recoveredFocus=@($pair | Where-Object {$_.Current.Name.Contains($selectedLeaf)})[0]
+$recoveredFocus.SetFocus()
+if(-not $recoveredFocus.Current.HasKeyboardFocus){throw 'Fresh UIA focus did not recover after row replacement'}
+Assert-AuditUiaSelection $window $recoveredFocus $selectedLeaf
+Write-Host 'PRODUCTION_AUDIT_UIA_FOCUS_REENTRY_RECOVERY=PASS'
 $firstPattern=$pair[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
 $otherPattern=$pair[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
 $firstPattern.Select()

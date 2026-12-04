@@ -304,10 +304,16 @@ public:
     }
     IFACEMETHODIMP SetFocus() override {
         if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
-        ListView_EnsureVisible(owner_->window(), index_, FALSE);
-        ::SetFocus(owner_->window());
-        ListView_SetItemState(owner_->window(), index_, LVIS_FOCUSED, LVIS_FOCUSED);
-        return S_OK;
+        const HWND list = owner_->window();
+        if (!IsWindowEnabled(list)) return UIA_E_ELEMENTNOTENABLED;
+        const BOOL visible = ListView_EnsureVisible(list, index_, FALSE);
+        if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (!visible) return UIA_E_INVALIDOPERATION;
+        ::SetFocus(list);
+        if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
+        ListView_SetItemState(list, index_, LVIS_FOCUSED, LVIS_FOCUSED);
+        // Native notifications can synchronously rebuild/sort the list.
+        return available() ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
     }
     IFACEMETHODIMP get_FragmentRoot(IRawElementProviderFragmentRoot** result) override {
         if (!result) return E_POINTER;
@@ -348,10 +354,16 @@ private:
         if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
         const HWND list = owner_->window();
         if (!IsWindowEnabled(list)) return UIA_E_ELEMENTNOTENABLED;
-        if (replace) ListView_SetItemState(list, -1, 0, LVIS_SELECTED);
+        if (replace) {
+            ListView_SetItemState(list, -1, 0, LVIS_SELECTED);
+            // Clearing the previous selection synchronously notifies the real
+            // dialog and accessibility listeners. Never apply the cached index
+            // to a new generation if one of those callbacks rebuilt the rows.
+            if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
+        }
         // LVN_ITEMCHANGED uses the original production detail/button handler.
         ListView_SetItemState(list, index_, selected ? LVIS_SELECTED : 0, LVIS_SELECTED);
-        return S_OK;
+        return available() ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
     }
     Microsoft::WRL::ComPtr<AuditResultList> owner_;
     std::uint64_t generation_;

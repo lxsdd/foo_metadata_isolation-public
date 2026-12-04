@@ -1,5 +1,21 @@
 # Dot-sourced by the original real-host Audit test after its independent
 # native EDIT/MSAA oracles have been loaded. Never mock UIA or application rows.
+function Assert-AuditUiaInterruptedAction {
+  param([scriptblock]$Action)
+  $rejected=$false
+  try {& $Action}
+  catch {
+    $failure=$_.Exception
+    while($null -ne $failure){
+      if($failure -is [System.Windows.Automation.ElementNotAvailableException] -or
+         $failure.HResult -eq -2147220991){$rejected=$true;break}
+      $failure=$failure.InnerException
+    }
+    if(-not $rejected){throw}
+  }
+  if(-not $rejected){throw 'UIA action reported success after synchronous result identity replacement'}
+}
+
 function Assert-AuditUiaRows {
   param([IntPtr]$Dialog, $List, [int]$Expected, [string[]]$Leaves)
   $found=$List.FindAll([System.Windows.Automation.TreeScope]::Children,
