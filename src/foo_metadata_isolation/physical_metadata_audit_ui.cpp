@@ -114,6 +114,7 @@ constexpr UINT WM_AUDIT_DONE = WM_APP + 0x63;
 #if defined(FB2K_ENABLE_TEST_PROBES)
 constexpr UINT WM_AUDIT_TEST_LIBRARY_FAILURE = WM_APP + 0x64;
 constexpr UINT WM_AUDIT_TEST_ACTION_REENTRY = WM_APP + 0x65;
+constexpr UINT WM_AUDIT_TEST_HIT_TEST = WM_APP + 0x66;
 #endif
 
 constexpr int k_filter_problems = 0;
@@ -1660,6 +1661,40 @@ public:
             self->close();
             return TRUE;
 #if defined(FB2K_ENABLE_TEST_PROBES)
+        case WM_AUDIT_TEST_HIT_TEST: {
+            // Exercise the real HWND-bound fragment root, including points
+            // outside it that the global UIA desktop router would intercept.
+            const auto probe = [&]() -> LRESULT {
+                wchar_t actions[8] = {}, runner_temp[2] = {};
+                if (GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, 8) != 4 ||
+                    wcscmp(actions, L"true") != 0 ||
+                    GetEnvironmentVariableW(L"RUNNER_TEMP", runner_temp, 2) == 0 ||
+                    self->m_scan || !self->m_result_provider ||
+                    (self->m_rows.size() != 2 && self->m_rows.size() != 48))
+                    return E_ACCESSDENIED;
+                Microsoft::WRL::ComPtr<IRawElementProviderFragment> hit;
+                HRESULT hr = self->m_result_provider->ElementProviderFromPoint(
+                    static_cast<LONG>(w_param), static_cast<LONG>(l_param), &hit);
+                if (FAILED(hr)) return hr;
+                if (!hit) return 0;
+                SAFEARRAY* identity = nullptr;
+                hr = hit->GetRuntimeId(&identity);
+                if (FAILED(hr)) return hr;
+                if (!identity) return -1; // HWND fragment root, not a result.
+                LONG lower = 0, upper = 0, index = -1;
+                if (SafeArrayGetDim(identity) != 1 ||
+                    FAILED(SafeArrayGetLBound(identity, 1, &lower)) ||
+                    FAILED(SafeArrayGetUBound(identity, 1, &upper)) ||
+                    upper - lower != 5)
+                    hr = E_UNEXPECTED;
+                else hr = SafeArrayGetElement(identity, &upper, &index);
+                SafeArrayDestroy(identity);
+                if (FAILED(hr)) return hr;
+                return index >= 0 ? static_cast<LRESULT>(index) + 1 : E_UNEXPECTED;
+            };
+            SetWindowLongPtrW(window, DWLP_MSGRESULT, probe());
+            return TRUE;
+        }
         case WM_AUDIT_TEST_ACTION_REENTRY: {
             wchar_t actions[8] = {};
             wchar_t runner_temp[2] = {};

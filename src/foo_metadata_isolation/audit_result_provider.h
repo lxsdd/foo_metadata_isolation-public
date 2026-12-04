@@ -160,11 +160,31 @@ public:
         if (!(x >= (std::numeric_limits<LONG>::min)() && x <= (std::numeric_limits<LONG>::max)() &&
               y >= (std::numeric_limits<LONG>::min)() && y <= (std::numeric_limits<LONG>::max)()))
             return E_INVALIDARG;
+        if (!IsWindowVisible(hwnd_)) return S_OK;
+        RECT bounds = {};
+        if (!GetWindowRect(hwnd_, &bounds)) return UIA_E_ELEMENTNOTAVAILABLE;
+        // Native item hit testing can resolve content beyond the viewport.
+        // Outside this fragment, including its right/bottom edges, return null.
+        if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom)
+            return S_OK;
         LVHITTESTINFO hit = {};
         hit.pt = {static_cast<LONG>(x), static_cast<LONG>(y)};
         ScreenToClient(hwnd_, &hit.pt);
         const int index = ListView_HitTest(hwnd_, &hit);
-        if (index >= 0) return row(index, result);
+        if (index >= 0) {
+            Microsoft::WRL::ComPtr<IRawElementProviderFragment> candidate;
+            HRESULT hr = row(index, &candidate);
+            if (FAILED(hr)) return hr;
+            if (candidate) {
+                UiaRect visible = {};
+                hr = candidate->get_BoundingRectangle(&visible);
+                if (FAILED(hr)) return hr;
+                // Exclude clipped content and the native header/scrollbars.
+                if (x >= visible.left && x < visible.left + visible.width &&
+                    y >= visible.top && y < visible.top + visible.height)
+                    return candidate.CopyTo(result);
+            }
+        }
         return QueryInterface(__uuidof(IRawElementProviderFragment), reinterpret_cast<void**>(result));
     }
     IFACEMETHODIMP GetFocus(IRawElementProviderFragment** result) override {
@@ -290,6 +310,7 @@ public:
         if (!result) return E_POINTER;
         *result = {};
         if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (!IsWindowVisible(owner_->window())) return S_OK;
         RECT rect = {}, client = {}, clipped = {};
         if (!ListView_GetItemRect(owner_->window(), index_, &rect, LVIR_BOUNDS)) return S_OK;
         GetClientRect(owner_->window(), &client);

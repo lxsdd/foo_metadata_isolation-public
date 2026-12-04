@@ -110,6 +110,7 @@ function Assert-AuditUiaScrolling {
   if($againScroll[3] -ne $afterScroll[3]){
     throw 'Repeated ScrollItem request moved an already visible physical result'
   }
+  Assert-AuditUiaHitTesting $Dialog $List $rows
   $selection=$firstSelection.Current.SelectionContainer.GetCurrentPattern(
     [System.Windows.Automation.SelectionPattern]::Pattern)
   $selected=$selection.Current.GetSelection()

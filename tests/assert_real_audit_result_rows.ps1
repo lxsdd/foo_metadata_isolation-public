@@ -1,5 +1,87 @@
 # Dot-sourced by the original real-host Audit test after its independent
 # native EDIT/MSAA oracles have been loaded. Never mock UIA or application rows.
+function Assert-AuditUiaHitTesting {
+  param([IntPtr]$Dialog, $List, $Rows)
+  $listHwnd=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
+  $detail=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1212)
+  # Keep native focus outside the child that this fixture will hide. Hiding a
+  # focused HWND legitimately clears focus before any provider query occurs.
+  [void][MetadataIsolationWindowLocator]::SendMessage($Dialog,0x0028,$detail,[IntPtr]::new(1))
+  if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $detail){
+    throw 'Original Audit hit-test fixture could not focus the native detail'
+  }
+  $selection=$List.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+  $selectedBefore=@($selection.Current.GetSelection() | ForEach-Object {$_.GetRuntimeId() -join ','}) -join ';'
+  $text=[MetadataIsolationWindowLocator]::ReadEditText($detail)
+  $focus=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
+  $scroll=[MetadataIsolationAuditKeyboard]::VerticalScrollState($listHwnd) -join ','
+  $bounds=$List.Current.BoundingRectangle
+  $points=@()
+  foreach($row in $Rows){
+    $rect=$row.Current.BoundingRectangle
+    if($row.Current.IsOffscreen -or $rect.Width -lt 2 -or $rect.Height -lt 2){continue}
+    $identity=$row.GetRuntimeId()
+    $points+=,[pscustomobject]@{
+      X=[int][Math]::Floor($rect.Left+$rect.Width/2)
+      Y=[int][Math]::Floor($rect.Top+$rect.Height/2)
+      Expected=1+$identity[$identity.Length-1]
+    }
+  }
+  if($points.Count -lt 2){throw 'Original Audit hit test requires multiple actually visible physical rows'}
+  foreach($point in $points){
+    $actual=[MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x66,
+      [IntPtr]::new($point.X),[IntPtr]::new($point.Y)).ToInt64()
+    if($actual -ne $point.Expected){throw "Original fragment hit resolved a different physical row: expected=$($point.Expected), actual=$actual"}
+  }
+  # The native border/header belongs to the container, never a physical row.
+  if([MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x66,
+      [IntPtr]::new([int]$bounds.Left+1),[IntPtr]::new([int]$bounds.Top+1)).ToInt64() -ne -1){
+    throw 'Original Audit container border/header resolved as a physical result'
+  }
+  # Directly query the original fragment: global AutomationElement.FromPoint
+  # routes outside HWNDs elsewhere and cannot detect an overreaching provider.
+  foreach($point in @(
+      [pscustomobject]@{X=[int]$bounds.Left-1;Y=$points[0].Y},
+      [pscustomobject]@{X=[int]$bounds.Right;Y=$points[0].Y},
+      [pscustomobject]@{X=$points[0].X;Y=[int]$bounds.Top-1},
+      [pscustomobject]@{X=$points[0].X;Y=[int]$bounds.Bottom})){
+    if([MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x66,
+        [IntPtr]::new($point.X),[IntPtr]::new($point.Y)).ToInt64() -ne 0){
+      throw 'Original fragment exposed a result or root outside its native bounds'
+    }
+  }
+  try {
+    [void][MetadataIsolationWindowLocator]::ShowWindow($listHwnd,0)
+    if([MetadataIsolationWindowLocator]::IsWindowVisible($listHwnd)){throw 'Original Audit list did not hide'}
+    if([MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x66,
+        [IntPtr]::new($points[0].X),[IntPtr]::new($points[0].Y)).ToInt64() -ne 0){
+      throw 'Hidden original Audit fragment disclosed a physical hit target'
+    }
+    foreach($row in $Rows){
+      $hidden=$row.Current.BoundingRectangle
+      if(-not $row.Current.IsOffscreen -or $hidden.Width -gt 0 -or $hidden.Height -gt 0){
+        throw 'Hidden original result still exposes visible UIA geometry'
+      }
+    }
+  } finally {
+    [void][MetadataIsolationWindowLocator]::ShowWindow($listHwnd,8) # SW_SHOWNA
+  }
+  foreach($point in $points){
+    if([MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x66,
+        [IntPtr]::new($point.X),[IntPtr]::new($point.Y)).ToInt64() -ne $point.Expected){
+      throw 'Re-shown original fragment lost its physical hit identity'
+    }
+  }
+  $selectedAfter=@($selection.Current.GetSelection() | ForEach-Object {$_.GetRuntimeId() -join ','}) -join ';'
+  if($selectedAfter -cne $selectedBefore -or
+     [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $text -or
+     [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $focus -or
+     ([MetadataIsolationAuditKeyboard]::VerticalScrollState($listHwnd) -join ',') -cne $scroll){
+    throw 'Original fragment hit/visibility queries changed selection, detail, focus or scroll'
+  }
+  Write-Host ('PRODUCTION_AUDIT_UIA_VISIBLE_HIT_IDENTITY_'+$Rows.Count+'=PASS')
+}
+
 function Assert-AuditUiaDisabledActions {
   param([IntPtr]$Dialog, $List, $Rows)
   $listHwnd=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
