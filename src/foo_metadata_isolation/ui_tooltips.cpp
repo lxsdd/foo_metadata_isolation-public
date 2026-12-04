@@ -169,6 +169,7 @@ bool dialog_tooltips::add_control(
         info.uId = reinterpret_cast<UINT_PTR>(control);
         info.lpszText = const_cast<wchar_t*>(text);
         TOOLINFOW existing = info;
+        existing.lpszText = nullptr; // Existence only: never copy text into the caller's string.
         if (SendMessageW(m_window, TTM_GETTOOLINFOW, 0, reinterpret_cast<LPARAM>(&existing)))
             return false; // Registration never silently replaces existing help.
         if (!SendMessageW(m_window, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info))) {
