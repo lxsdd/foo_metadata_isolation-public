@@ -543,7 +543,7 @@ function Assert-AuditNativeInputEligibility {
       throw 'Visible physical Properties command could not be posted'
     }
     for($attempt=0;$attempt -lt 60;$attempt++){
-      $properties=[MetadataIsolationWindowLocator]::FindProperties($FoobarPid)
+      $properties=[MetadataIsolationWindowLocator]::FindProperties($FoobarPid,$true)
       if($properties -ne [IntPtr]::Zero){break}
       Start-Sleep -Milliseconds 100
     }

@@ -126,7 +126,7 @@ public static class MetadataIsolationWindowLocator {
     if(SendMessage(window,0x8000+0x65,new IntPtr(mode),IntPtr.Zero).ToInt64()!=1)
       throw new InvalidOperationException("Disposable original Audit action reentry probe rejected");
   }
-  public static IntPtr FindProperties(int processId) {
+  public static IntPtr FindProperties(int processId, bool fixtureOnly=false) {
     IntPtr found=IntPtr.Zero;
     int count=0;
     EnumWindows((window, ignored) => {
@@ -136,19 +136,23 @@ public static class MetadataIsolationWindowLocator {
       var name=new StringBuilder(512);
       GetWindowTextW(window,name,name.Capacity);
       if(name.ToString().StartsWith("Properties",StringComparison.Ordinal)) {
-        // A title also matches SDK helper/tooltip windows. Require the real
-        // native editor's OK and Cancel controls; never close a title-only hit.
+        // The real editor exposes both a generic Properties dialog and a
+        // target-titled frame. Negative checks detect either; positive close
+        // targets only the frame for the known synthetic physical TITLE.
         var className=new StringBuilder(128);
         GetClassNameW(window,className,className.Capacity);
         bool editor=className.ToString()=="#32770" &&
           GetDlgItem(window,1)!=IntPtr.Zero && GetDlgItem(window,2)!=IntPtr.Zero;
         Console.WriteLine("AUDIT_PROPERTIES_CANDIDATE class="+className.ToString()+
           "; editor="+editor+"; title="+name.ToString());
-        if(editor) { found=window; count++; }
+        if(editor && (!fixtureOnly || name.ToString()=="Properties - Physical Original Title")) {
+          found=window; count++;
+        }
       }
       return true;
     },IntPtr.Zero);
-    if(count>1)throw new InvalidOperationException("Ambiguous native foobar Properties windows");
+    if(fixtureOnly && count>1)
+      throw new InvalidOperationException("Ambiguous native physical fixture Properties frames");
     return found;
   }
   public static IntPtr FindOwned(int processId, string title) {
