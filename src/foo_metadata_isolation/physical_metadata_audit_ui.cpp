@@ -751,6 +751,7 @@ public:
         if (!result_input_available()) return;
         const auto provider = m_result_provider;
         const auto generation = provider->generation();
+        const auto selection_revision = provider->selection_revision();
         const int expected = ListView_GetSelectedCount(m_list);
         metadb_handle_list selected;
         int item = -1;
@@ -759,6 +760,11 @@ public:
             entry.mask = LVIF_PARAM;
             entry.iItem = item;
             if (!ListView_GetItem(m_list, &entry)) return;
+            // A valid model index can still belong to another displayed row.
+            // Bind every selected native item to this provider generation's
+            // exact row identity before any physical editor is dispatched.
+            if (static_cast<size_t>(item) >= provider->items().size() ||
+                provider->items()[static_cast<size_t>(item)].model != entry.lParam) return;
             const size_t row_index = static_cast<size_t>(entry.lParam);
             if (row_index >= m_rows.size() || m_rows[row_index].target.is_empty() ||
                 m_rows[row_index].target->get_subsong_index() != 0) return;
@@ -767,7 +773,11 @@ public:
         // Never open a partial selection or a newly rebuilt row generation.
         if (selected.get_count() == 0 || selected.get_count() != static_cast<size_t>(expected) ||
             m_scan || !result_input_available() || m_result_provider.Get() != provider.Get() ||
-            provider->generation() != generation) return;
+            provider->generation() != generation ||
+            provider->selection_revision() != selection_revision ||
+            ListView_GetSelectedCount(m_list) != expected ||
+            provider->generation() != generation ||
+            provider->selection_revision() != selection_revision) return;
 #if defined(FB2K_ENABLE_TEST_PROBES)
         ++m_test_physical_editor_dispatches;
         m_test_physical_editor_targets = selected.get_count();
@@ -1732,7 +1742,7 @@ public:
                 if (GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, 8) != 4 ||
                     wcscmp(actions, L"true") != 0 ||
                     GetEnvironmentVariableW(L"RUNNER_TEMP", runner_temp, 2) == 0 ||
-                    self->m_scan || self->m_rows.size() != 2 || w_param > 6)
+                    self->m_scan || self->m_rows.size() != 2 || w_param > 7)
                     return 0x10000;
                 if (w_param == 0) return self->m_test_physical_editor_dispatches;
                 if (w_param == 1) return static_cast<LRESULT>(self->m_test_physical_editor_targets);
@@ -1798,7 +1808,8 @@ public:
                 // Corrupt/restore only the native test row's model key. The
                 // real editor must reject the entire mixed valid/invalid set.
                 item.lParam = w_param == 3 ? static_cast<LPARAM>(self->m_rows.size()) :
-                    self->m_result_provider->items()[static_cast<size_t>(l_param)].model;
+                    self->m_result_provider->items()[static_cast<size_t>(
+                        w_param == 7 ? 1 - l_param : l_param)].model;
                 return ListView_SetItem(self->m_list, &item) ? 1 : 0x10000;
             };
             SetWindowLongPtrW(window, DWLP_MSGRESULT, probe());

@@ -1,3 +1,103 @@
+function Assert-AuditPhysicalSelectionIdentity {
+  param([IntPtr]$Dialog, $List, $Rows, [int]$FoobarPid)
+  $listHwnd=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
+  $detail=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1212)
+  $button=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1206)
+  $first=$Rows[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $other=$Rows[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $selection=$List.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+  $identities=@($Rows | ForEach-Object {$_.GetRuntimeId() -join ','})
+  $count=[MetadataIsolationWindowLocator]::SendMessage(
+    $Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+  if($count -lt 0 -or $count -ge 0x10000 -or
+     [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+    throw 'Physical selection identity fixture has an existing editor or invalid counter'
+  }
+  $first.Select()
+  $other.AddToSelection()
+  foreach($changedIndex in 0..1){
+    $beforeDetail=[MetadataIsolationWindowLocator]::ReadEditText($detail)
+    $beforeFocus=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
+    try {
+      # Both keys remain in range and name real physical subsong-0 targets.
+      # Only the binding between displayed row and actual model is wrong.
+      if([MetadataIsolationWindowLocator]::SendMessage(
+          $Dialog,0x8000+0x68,[IntPtr]::new(7),[IntPtr]::new($changedIndex)).ToInt64() -ne 1){
+        throw 'Original fixture could not retarget a native row to another valid physical model'
+      }
+      [void][MetadataIsolationWindowLocator]::SendMessage($Dialog,0x111,[IntPtr]::new(1206),$button)
+      if([MetadataIsolationWindowLocator]::SendMessage(
+          $Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne $count -or
+         [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero -or
+         [MetadataIsolationWindowLocator]::SendMessage(
+           $listHwnd,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 2 -or
+         [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $beforeDetail -or
+         [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $beforeFocus){
+        throw 'Mismatched valid native row opened a wrong physical target or changed selection/detail/focus'
+      }
+    } finally {
+      if([MetadataIsolationWindowLocator]::SendMessage(
+          $Dialog,0x8000+0x68,[IntPtr]::new(4),[IntPtr]::new($changedIndex)).ToInt64() -ne 1){
+        throw 'Original physical model binding could not be restored'
+      }
+    }
+    $recovered=@($selection.Current.GetSelection())
+    if($recovered.Count -ne 2 -or
+       ($recovered[0].GetRuntimeId() -join ',') -cne $identities[0] -or
+       ($recovered[1].GetRuntimeId() -join ',') -cne $identities[1]){
+      throw 'Native physical binding restoration lost exact selected row identities'
+    }
+  }
+  Write-Host 'PRODUCTION_AUDIT_PHYSICAL_EDITOR_VALID_MODEL_RETARGET_REJECTED=PASS'
+
+  # Positive complete multi-selection: the actual production command must
+  # open a new target-titled native editor and receive both physical handles.
+  try {
+    if(-not [MetadataIsolationWindowLocator]::PostMessage($Dialog,0x111,[IntPtr]::new(1206),$button)){
+      throw 'Complete physical multi-selection command could not be posted'
+    }
+    $properties=[IntPtr]::Zero
+    for($attempt=0;$attempt -lt 60;$attempt++){
+      $properties=[MetadataIsolationWindowLocator]::FindProperties($FoobarPid,$false,$true)
+      if($properties -ne [IntPtr]::Zero){break}
+      Start-Sleep -Milliseconds 100
+    }
+    if($properties -eq [IntPtr]::Zero){throw 'Real multi-file physical Properties frame did not appear'}
+    if([MetadataIsolationWindowLocator]::SendMessage(
+         $Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne $count+1 -or
+       [MetadataIsolationWindowLocator]::SendMessage(
+         $Dialog,0x8000+0x68,[IntPtr]::new(1),[IntPtr]::Zero).ToInt64() -ne 2 -or
+       [MetadataIsolationWindowLocator]::SendMessage(
+         $Dialog,0x8000+0x68,[IntPtr]::new(2),[IntPtr]::Zero).ToInt64() -ne 0){
+      throw 'Actual multi-file editor dispatch did not contain both selected physical subsong-0 targets'
+    }
+  } finally {
+    # Cancel every editor created by this command, never apply changes.
+    for($attempt=0;$attempt -lt 40;$attempt++){
+      $remaining=[MetadataIsolationWindowLocator]::FindProperties($FoobarPid)
+      if($remaining -eq [IntPtr]::Zero){break}
+      $cancel=[MetadataIsolationWindowLocator]::GetDlgItem($remaining,2)
+      if($cancel -eq [IntPtr]::Zero -or
+         -not [MetadataIsolationWindowLocator]::PostMessage($remaining,0x111,[IntPtr]::new(2),$cancel)){
+        throw 'Original multi-file Properties Cancel command could not be posted'
+      }
+      Start-Sleep -Milliseconds 50
+    }
+  }
+  if([MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+    throw 'Original multi-file Properties did not close completely'
+  }
+  $after=@($selection.Current.GetSelection())
+  if($after.Count -ne 2 -or
+     ($after[0].GetRuntimeId() -join ',') -cne $identities[0] -or
+     ($after[1].GetRuntimeId() -join ',') -cne $identities[1]){
+    throw 'Read-only multi-file Properties inspection changed the selected physical identities'
+  }
+  Write-Host 'PRODUCTION_AUDIT_PHYSICAL_EDITOR_REAL_MULTI_OPEN_CANCEL=PASS'
+  $first.Select()
+  $Rows[0].SetFocus()
+}
+
 function Assert-AuditUiaRootVisibility {
   param([IntPtr]$Dialog, $List, $Rows, [int]$FoobarPid)
   $listHwnd=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)

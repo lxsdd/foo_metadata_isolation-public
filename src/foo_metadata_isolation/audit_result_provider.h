@@ -33,6 +33,7 @@ public:
     explicit AuditResultList(HWND hwnd) : hwnd_(hwnd), instance_(++g_audit_result_instances) {}
     HWND window() const noexcept { return hwnd_; }
     std::uint64_t generation() const noexcept { return generation_; }
+    std::uint64_t selection_revision() const noexcept { return selection_revision_; }
     std::uint64_t instance() const noexcept { return instance_; }
     const std::vector<item>& items() const noexcept { return items_; }
     bool available() const noexcept { return hwnd_ && IsWindow(hwnd_); }

@@ -134,7 +134,7 @@ public static class MetadataIsolationWindowLocator {
     if(SendMessage(window,0x8000+0x65,new IntPtr(mode),IntPtr.Zero).ToInt64()!=1)
       throw new InvalidOperationException("Disposable original Audit action reentry probe rejected");
   }
-  public static IntPtr FindProperties(int processId, bool fixtureOnly=false) {
+  public static IntPtr FindProperties(int processId, bool fixtureOnly=false, bool frameOnly=false) {
     IntPtr found=IntPtr.Zero;
     int count=0;
     EnumWindows((window, ignored) => {
@@ -153,13 +153,14 @@ public static class MetadataIsolationWindowLocator {
           GetDlgItem(window,1)!=IntPtr.Zero && GetDlgItem(window,2)!=IntPtr.Zero;
         if(fixtureOnly) Console.WriteLine("AUDIT_PROPERTIES_CANDIDATE class="+className.ToString()+
           "; editor="+editor+"; title="+name.ToString());
-        if(editor && (!fixtureOnly || name.ToString()=="Properties - Physical Original Title")) {
+        if(editor && (!fixtureOnly || name.ToString()=="Properties - Physical Original Title") &&
+           (!frameOnly || name.ToString()!="Properties")) {
           found=window; count++;
         }
       }
       return true;
     },IntPtr.Zero);
-    if(fixtureOnly && count>1)
+    if((fixtureOnly || frameOnly) && count>1)
       throw new InvalidOperationException("Ambiguous native physical fixture Properties frames");
     return found;
   }
@@ -800,6 +801,7 @@ Assert-AuditUiaEligibilityReentry $window $uiList $pair
 Assert-AuditNativeInputEligibility $window $uiList $pair $FoobarPid
 Assert-AuditUiaSelectionSnapshot $window $uiList $pair $FoobarPid
 Assert-AuditUiaRootVisibility $window $uiList $pair $FoobarPid
+Assert-AuditPhysicalSelectionIdentity $window $uiList $pair $FoobarPid
 Assert-AuditUiaHitTesting $window $uiList $pair
 $firstPattern=$pair[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
 $otherPattern=$pair[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
