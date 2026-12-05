@@ -1199,3 +1199,115 @@ function Assert-AuditUiaSelection {
     throw 'UIA AddToSelection failed on the actual native Audit row'
   }
 }
+
+function Assert-AuditSelectionIntentReentry {
+  param([IntPtr]$Dialog, $List, $Rows, [int]$FoobarPid)
+  $native=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
+  $detail=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1212)
+  $first=$Rows[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $other=$Rows[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $selection=$List.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+  $ids=@($Rows | ForEach-Object {$_.GetRuntimeId() -join ','})
+  $otherLeaf=[regex]::Match($Rows[1].Current.Name,'track-0[12]\.mp3').Value
+  if([string]::IsNullOrEmpty($otherLeaf)){throw 'Selection intent fixture lost physical identity'}
+  $clipboard=[MetadataIsolationAuditKeyboard]::ClipboardSequence()
+  $dispatches=[MetadataIsolationWindowLocator]::SendMessage(
+    $Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+  if($dispatches -lt 0 -or $dispatches -ge 0x10000){
+    throw 'Selection intent fixture has no physical-editor counter'
+  }
+  foreach($route in @('COM','UIA')){
+    foreach($case in @(
+        @{Name='SelectReplacement';Action=1;Mode=7;Empty=$false},
+        @{Name='SelectEmpty';Action=1;Mode=9;Empty=$true},
+        @{Name='AddReplacement';Action=2;Mode=8;Empty=$false},
+        @{Name='RemoveReplacement';Action=3;Mode=7;Empty=$false})){
+      # Exercise the unchanged positive action and the synchronous interrupted
+      # action separately, with exactly one dispatch and no action retries.
+      foreach($interrupt in @($false,$true)){
+        if($case.Action -eq 1){$other.Select()}
+        elseif($case.Action -eq 2){
+          $first.Select()
+          $first.RemoveFromSelection()
+        } else {$first.Select()}
+        [void][MetadataIsolationWindowLocator]::SendMessage(
+          $Dialog,0x0028,$detail,[IntPtr]::new(1))
+        if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $detail){
+          throw 'Selection intent fixture could not focus read-only detail'
+        }
+        $focusedItem=[MetadataIsolationWindowLocator]::SendMessage(
+          $native,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1))
+        if($interrupt){[MetadataIsolationWindowLocator]::ArmActionReentry($Dialog,$case.Mode)}
+        if($route -eq 'COM'){
+          $actual=[MetadataIsolationWindowLocator]::SendMessage(
+            $Dialog,0x8000+0x67,[IntPtr]::new($case.Action),[IntPtr]::Zero).ToInt64()
+          $expected=if($interrupt){1}else{0}
+          if($actual -ne $expected){
+            throw "Original COM selection intent result differs: case=$($case.Name); actual=$actual; expected=$expected"
+          }
+        } else {
+          $rejected=$false
+          try {
+            if($case.Action -eq 1){$first.Select()}
+            elseif($case.Action -eq 2){$first.AddToSelection()}
+            else {$first.RemoveFromSelection()}
+          } catch {
+            if(-not $interrupt){throw}
+            $errorValue=$_.Exception
+            while($null -ne $errorValue){
+              if($errorValue.HResult -eq -2146233079){$rejected=$true;break}
+              $errorValue=$errorValue.InnerException
+            }
+            if(-not $rejected){throw}
+          }
+          if($rejected -ne $interrupt){
+            throw 'Managed UIA reported success after newer native selection intent'
+          }
+        }
+        $empty=if($interrupt){$case.Empty}else{$case.Action -eq 3}
+        $selected=@($selection.Current.GetSelection())
+        $count=if($empty){0}else{1}
+        if($selected.Count -ne $count -or [MetadataIsolationWindowLocator]::SendMessage(
+             $native,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne $count){
+          throw "Original selection intent cardinality differs: case=$($case.Name); route=$route; interrupted=$interrupt"
+        }
+        if($empty){
+          if($first.Current.IsSelected -or $other.Current.IsSelected -or
+             [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne 'No result selected.' -or
+             [MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog)){
+            throw 'Superseded selection resurrected an empty native selection or stale detail'
+          }
+        } else {
+          $index=if($interrupt){1}else{0}
+          $leaf=if($interrupt){$otherLeaf}else{
+            [regex]::Match($Rows[0].Current.Name,'track-0[12]\.mp3').Value}
+          if(($selected[0].GetRuntimeId() -join ',') -cne $ids[$index] -or
+             $first.Current.IsSelected -ne ($index -eq 0) -or
+             $other.Current.IsSelected -ne ($index -eq 1) -or
+             -not ([MetadataIsolationWindowLocator]::ReadEditText($detail)).Contains($leaf)){
+            throw 'Selection intent did not preserve the exact latest physical target/detail'
+          }
+        }
+        for($index=0;$index -lt 2;$index++){
+          if(($Rows[$index].GetRuntimeId() -join ',') -cne $ids[$index]){
+            throw 'Same-generation selection callback unexpectedly replaced row identities'
+          }
+        }
+        if(($route -eq 'COM' -and (
+             [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $detail -or
+             [MetadataIsolationWindowLocator]::SendMessage(
+               $native,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1)) -ne $focusedItem)) -or
+           [MetadataIsolationAuditKeyboard]::ClipboardSequence() -ne $clipboard -or
+           [MetadataIsolationWindowLocator]::SendMessage(
+             $Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne $dispatches -or
+           [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+          throw 'Selection command changed clipboard, physical editor dispatch or COM input focus'
+        }
+      }
+    }
+    Write-Host ("PRODUCTION_AUDIT_UIA_SELECTION_LATEST_INTENT_"+$route+"=PASS")
+  }
+  $leaf=[regex]::Match($Rows[0].Current.Name,'track-0[12]\.mp3').Value
+  Assert-AuditUiaSelection $Dialog $Rows[0] $leaf
+  Write-Host 'PRODUCTION_AUDIT_UIA_SELECTION_LATEST_INTENT_RECOVERY=PASS'
+}

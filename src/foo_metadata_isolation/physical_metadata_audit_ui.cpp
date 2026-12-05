@@ -1638,11 +1638,16 @@ public:
                         on_column_click(audit_valid_sort_column(g_cfg_audit_sort_col));
                         return 0;
                     }
-                    if (m_test_action_reentry == 6 && selected) {
+                    if ((m_test_action_reentry == 6 && selected) ||
+                        (m_test_action_reentry == 7 && deselected) ||
+                        (m_test_action_reentry == 8 && selected) ||
+                        (m_test_action_reentry == 9 && deselected)) {
+                        const int mode = m_test_action_reentry;
                         m_test_action_reentry = 0;
                         ListView_SetItemState(m_list, -1, 0, LVIS_SELECTED);
-                        ListView_SetItemState(m_list, ListView_GetItemCount(m_list) - 1,
-                            LVIS_SELECTED, LVIS_SELECTED);
+                        if (mode != 9)
+                            ListView_SetItemState(m_list, ListView_GetItemCount(m_list) - 1,
+                                LVIS_SELECTED, LVIS_SELECTED);
                         return 0;
                     }
                     if (deselected && (m_test_action_reentry == 3 || m_test_action_reentry == 4)) {
@@ -1938,7 +1943,8 @@ public:
                 wcscmp(actions, L"true") == 0 &&
                 GetEnvironmentVariableW(L"RUNNER_TEMP", runner_temp, 2) > 0 &&
                 !self->m_scan &&
-                ((self->m_rows.size() == 2 && w_param >= 1 && w_param <= 4) ||
+                ((self->m_rows.size() == 2 &&
+                    ((w_param >= 1 && w_param <= 4) || (w_param >= 7 && w_param <= 9))) ||
                  (self->m_rows.size() == 48 && self->m_result_provider &&
                     (w_param == 0 || w_param == 5 || w_param == 6)))) {
                 if (w_param == 0) {

@@ -34,6 +34,8 @@ public:
     HWND window() const noexcept { return hwnd_; }
     std::uint64_t generation() const noexcept { return generation_; }
     std::uint64_t selection_revision() const noexcept { return selection_revision_; }
+    std::uint64_t selection_requests() const noexcept { return selection_requests_; }
+    void note_selection_request() noexcept { ++selection_requests_; }
     std::uint64_t instance() const noexcept { return instance_; }
     const std::vector<item>& items() const noexcept { return items_; }
     bool available() const noexcept { return hwnd_ && IsWindow(hwnd_); }
@@ -284,6 +286,7 @@ private:
     const std::uint64_t instance_;
     std::uint64_t generation_ = 0;
     std::uint64_t selection_revision_ = 0;
+    std::uint64_t selection_requests_ = 0;
 #if defined(FB2K_ENABLE_TEST_PROBES)
     std::uint64_t test_focus_requests_ = 0;
     std::uint64_t test_select_all_keyups_ = 0;
@@ -468,17 +471,27 @@ private:
         HRESULT status = action_status();
         if (FAILED(status)) return status;
         const HWND list = owner_->window();
+        const auto apply = [&](int index, bool value) {
+            const auto request = owner_->selection_requests();
+            ListView_SetItemState(list, index, value ? LVIS_SELECTED : 0, LVIS_SELECTED);
+            // A callback can issue another selection command without changing
+            // this generation, even when its final selection is empty.
+            // Preserve that newer intent instead of continuing or reporting
+            // success for a command whose postimage was superseded.
+            const HRESULT current = action_status();
+            if (FAILED(current)) return current;
+            if (owner_->selection_requests() != request + 1)
+                return UIA_E_INVALIDOPERATION;
+            const bool applied = index < 0 ? ListView_GetSelectedCount(list) == 0 :
+                (ListView_GetItemState(list, index, LVIS_SELECTED) != 0) == value;
+            return applied ? S_OK : UIA_E_INVALIDOPERATION;
+        };
         if (replace) {
-            ListView_SetItemState(list, -1, 0, LVIS_SELECTED);
-            // Clearing the previous selection synchronously notifies the real
-            // dialog and accessibility listeners. Never apply the cached index
-            // to a new generation if one of those callbacks rebuilt the rows.
-            status = action_status();
+            status = apply(-1, false);
             if (FAILED(status)) return status;
         }
         // LVN_ITEMCHANGED uses the original production detail/button handler.
-        ListView_SetItemState(list, index_, selected ? LVIS_SELECTED : 0, LVIS_SELECTED);
-        return action_status();
+        return apply(index_, selected);
     }
     Microsoft::WRL::ComPtr<AuditResultList> owner_;
     std::uint64_t generation_;
@@ -609,6 +622,7 @@ inline LRESULT CALLBACK audit_result_accessibility_proc(HWND hwnd, UINT message,
         const bool batch = target == -1;
         const bool single = target >= 0 && static_cast<size_t>(target) < provider->items().size();
         if (batch || single) {
+            provider->note_selection_request();
             const auto generation = provider->generation();
             const auto revision = provider->selection_revision();
             const int before_count = ListView_GetSelectedCount(hwnd);
