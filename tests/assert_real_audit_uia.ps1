@@ -143,7 +143,7 @@ public static class MetadataIsolationWindowLocator {
         GetClassNameW(window,className,className.Capacity);
         bool editor=className.ToString()=="#32770" &&
           GetDlgItem(window,1)!=IntPtr.Zero && GetDlgItem(window,2)!=IntPtr.Zero;
-        Console.WriteLine("AUDIT_PROPERTIES_CANDIDATE class="+className.ToString()+
+        if(fixtureOnly) Console.WriteLine("AUDIT_PROPERTIES_CANDIDATE class="+className.ToString()+
           "; editor="+editor+"; title="+name.ToString());
         if(editor && (!fixtureOnly || name.ToString()=="Properties - Physical Original Title")) {
           found=window; count++;

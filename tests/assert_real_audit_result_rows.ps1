@@ -554,13 +554,20 @@ function Assert-AuditNativeInputEligibility {
       throw 'Actual Properties dispatch did not contain exactly the chosen physical target'
     }
   } finally {
-    if($properties -ne [IntPtr]::Zero){
-      [void][MetadataIsolationWindowLocator]::SendMessage($properties,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
+    # The original host exposes a target-titled frame and a generic Properties
+    # dialog; cancelling the frame alone leaves the second native dialog open.
+    # Baseline was empty. Cancel every new process-owned native editor, never
+    # OK/Apply, and require the complete original Properties UI to disappear.
+    for($attempt=0;$attempt -lt 40;$attempt++){
+      $remaining=[MetadataIsolationWindowLocator]::FindProperties($FoobarPid)
+      if($remaining -eq [IntPtr]::Zero){break}
+      $cancel=[MetadataIsolationWindowLocator]::GetDlgItem($remaining,2)
+      if($cancel -eq [IntPtr]::Zero -or
+         -not [MetadataIsolationWindowLocator]::PostMessage($remaining,0x111,[IntPtr]::new(2),$cancel)){
+        throw 'Original physical Properties Cancel command could not be posted'
+      }
+      Start-Sleep -Milliseconds 50
     }
-  }
-  for($attempt=0;$attempt -lt 40;$attempt++){
-    if([MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -eq [IntPtr]::Zero){break}
-    Start-Sleep -Milliseconds 50
   }
   if([MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
     throw 'Read-only Properties inspection did not close cleanly'
