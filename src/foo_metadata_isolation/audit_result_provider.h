@@ -471,7 +471,7 @@ private:
         HRESULT status = action_status();
         if (FAILED(status)) return status;
         const HWND list = owner_->window();
-        const auto apply = [&](int index, bool value) {
+        const auto apply = [&](int index, bool value) -> HRESULT {
             const auto request = owner_->selection_requests();
             ListView_SetItemState(list, index, value ? LVIS_SELECTED : 0, LVIS_SELECTED);
             // A callback can issue another selection command without changing
