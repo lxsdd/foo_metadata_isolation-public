@@ -461,6 +461,7 @@ inline LRESULT CALLBACK audit_result_accessibility_proc(HWND hwnd, UINT message,
         WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR context) {
     auto* provider = reinterpret_cast<AuditResultList*>(context);
     if (message == WM_SETFOCUS && FAILED(provider->action_status())) {
+        Microsoft::WRL::ComPtr<AuditResultList> keep(provider);
         // UIA's HWND proxy can focus the native control before/without calling
         // the fragment's SetFocus. Keep hidden/disabled results out of the
         // keyboard path without replacing normal visible HWND focus routing.
@@ -481,8 +482,9 @@ inline LRESULT CALLBACK audit_result_accessibility_proc(HWND hwnd, UINT message,
         before.vt = after.vt = VT_BOOL;
         before.boolVal = VARIANT_TRUE;
         after.boolVal = VARIANT_FALSE;
-        UiaRaiseAutomationPropertyChangedEvent(
-            provider, UIA_HasKeyboardFocusPropertyId, before, after);
+        if (provider->available())
+            UiaRaiseAutomationPropertyChangedEvent(
+                provider, UIA_HasKeyboardFocusPropertyId, before, after);
         const HWND focused = ::GetFocus();
         if (focused)
             NotifyWinEvent(EVENT_OBJECT_FOCUS, focused, OBJID_CLIENT, CHILDID_SELF);

@@ -200,6 +200,28 @@ function Assert-AuditUiaHiddenActions {
     $first.Select()
     [void][MetadataIsolationWindowLocator]::SendMessage($Dialog,0x0028,$detail,[IntPtr]::new(1))
     $nativeDetail=[MetadataIsolationWindowLocator]::ReadEditText($detail)
+    if($hiddenWindow -eq $Dialog){
+      # Keep the active focus outside the entire top-level window to be
+      # hidden, just as the child-list case keeps it in the visible detail.
+      $owner=[MetadataIsolationWindowLocator]::GetWindow($Dialog,4) # GW_OWNER
+      if($owner -eq [IntPtr]::Zero -or
+         -not [MetadataIsolationWindowLocator]::IsWindowVisible($owner)){
+        throw 'Hidden-dialog fixture has no visible original foobar owner'
+      }
+      [void][MetadataIsolationWindowLocator]::SetForegroundWindow($owner)
+      for($attempt=0;$attempt -lt 40;$attempt++){
+        $ownerFocus=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
+        if($ownerFocus -ne [IntPtr]::Zero -and $ownerFocus -ne $Dialog -and
+           -not [MetadataIsolationWindowLocator]::IsChild($Dialog,$ownerFocus) -and
+           [MetadataIsolationWindowLocator]::IsWindowVisible($ownerFocus)){break}
+        Start-Sleep -Milliseconds 25
+      }
+      if($ownerFocus -eq [IntPtr]::Zero -or $ownerFocus -eq $Dialog -or
+         [MetadataIsolationWindowLocator]::IsChild($Dialog,$ownerFocus) -or
+         -not [MetadataIsolationWindowLocator]::IsWindowVisible($ownerFocus)){
+        throw 'Original foobar owner did not obtain focus outside the hidden-dialog fixture'
+      }
+    }
     try {
       [void][MetadataIsolationWindowLocator]::ShowWindow($hiddenWindow,0)
       if([MetadataIsolationWindowLocator]::IsWindowVisible($hiddenWindow) -or
@@ -210,6 +232,21 @@ function Assert-AuditUiaHiddenActions {
       if(-not $List.Current.IsEnabled -or -not $Rows[0].Current.IsEnabled -or
          -not $Rows[0].Current.IsOffscreen -or -not $Rows[1].Current.IsOffscreen){
         throw 'Hidden Audit fixture lost enabled state or still exposes onscreen rows'
+      }
+      # Cross-process SW_HIDE can return before the GUI thread processes
+      # top-level deactivation. A still-focused hidden detail is a transient
+      # fixture state, not the baseline of any rejected UIA operation.
+      if($hiddenWindow -eq $Dialog){
+        for($attempt=0;$attempt -lt 40;$attempt++){
+          $settledFocus=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
+          if($settledFocus -eq [IntPtr]::Zero -or
+             [MetadataIsolationWindowLocator]::IsWindowVisible($settledFocus)){break}
+          Start-Sleep -Milliseconds 25
+        }
+        if($settledFocus -ne [IntPtr]::Zero -and
+           -not [MetadataIsolationWindowLocator]::IsWindowVisible($settledFocus)){
+          throw 'Hidden Audit dialog did not finish native focus deactivation'
+        }
       }
       $focus=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
       $focusedItem=[MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1))
