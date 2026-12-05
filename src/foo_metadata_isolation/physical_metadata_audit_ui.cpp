@@ -1713,9 +1713,10 @@ public:
                     wcscmp(actions, L"true") != 0 ||
                     GetEnvironmentVariableW(L"RUNNER_TEMP", runner_temp, 2) == 0 ||
                     self->m_scan || self->m_rows.size() != 2 ||
-                    !self->m_result_provider || w_param > 5 || l_param < 0 || l_param > 1)
+                    !self->m_result_provider || w_param > 6 || l_param < 0 || l_param > 1)
                     return 4;
                 auto provider = self->m_result_provider;
+                if (w_param == 6) return static_cast<LRESULT>(provider->test_focus_requests());
                 HRESULT hr = E_UNEXPECTED;
                 if (w_param == 0) hr = provider->SetFocus();
                 else {

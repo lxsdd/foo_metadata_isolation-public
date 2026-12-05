@@ -44,6 +44,13 @@ public:
             if (!IsWindowEnabled(window)) return false;
         return true;
     }
+    bool has_keyboard_focus() const noexcept {
+        return available() && ::GetFocus() == hwnd_ &&
+            GetForegroundWindow() == GetAncestor(hwnd_, GA_ROOT);
+    }
+#if defined(FB2K_ENABLE_TEST_PROBES)
+    std::uint64_t test_focus_requests() const noexcept { return test_focus_requests_; }
+#endif
     HRESULT action_status() const noexcept {
         if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
         if (!enabled()) return UIA_E_ELEMENTNOTENABLED;
@@ -84,7 +91,7 @@ public:
     IFACEMETHODIMP get_ProviderOptions(ProviderOptions* result) override {
         if (!result) return E_POINTER;
         *result = static_cast<ProviderOptions>(ProviderOptions_ServerSideProvider |
-            ProviderOptions_UseComThreading);
+            ProviderOptions_UseComThreading | ProviderOptions_ProviderOwnsSetFocus);
         return S_OK;
     }
     IFACEMETHODIMP GetPatternProvider(PATTERNID pattern, IUnknown** result) override {
@@ -112,7 +119,7 @@ public:
                    property == UIA_HasKeyboardFocusPropertyId) {
             result->vt = VT_BOOL;
             const bool value = property == UIA_HasKeyboardFocusPropertyId
-                ? ::GetFocus() == hwnd_ : property != UIA_IsEnabledPropertyId || enabled();
+                ? has_keyboard_focus() : property != UIA_IsEnabledPropertyId || enabled();
             result->boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
         }
         return S_OK;
@@ -151,10 +158,22 @@ public:
         return available() ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
     }
     IFACEMETHODIMP SetFocus() override {
-        const HRESULT status = action_status();
+#if defined(FB2K_ENABLE_TEST_PROBES)
+        ++test_focus_requests_;
+#endif
+        HRESULT status = action_status();
+        if (FAILED(status)) return status;
+        const HWND frame = GetAncestor(hwnd_, GA_ROOT);
+        if (!frame) return UIA_E_ELEMENTNOTAVAILABLE;
+        // An explicit accessibility focus request must also activate a
+        // re-shown modeless dialog. Never activate a hidden/disabled target.
+        if (GetForegroundWindow() != frame) SetForegroundWindow(frame);
+        status = action_status();
         if (FAILED(status)) return status;
         ::SetFocus(hwnd_);
-        return action_status();
+        status = action_status();
+        if (FAILED(status)) return status;
+        return has_keyboard_focus() ? S_OK : UIA_E_INVALIDOPERATION;
     }
     IFACEMETHODIMP get_FragmentRoot(IRawElementProviderFragmentRoot** result) override {
         if (!result) return E_POINTER;
@@ -200,7 +219,7 @@ public:
         if (!result) return E_POINTER;
         *result = nullptr;
         if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
-        return ::GetFocus() == hwnd_ ? row(ListView_GetNextItem(hwnd_, -1, LVNI_FOCUSED), result) : S_OK;
+        return has_keyboard_focus() ? row(ListView_GetNextItem(hwnd_, -1, LVNI_FOCUSED), result) : S_OK;
     }
     IFACEMETHODIMP GetSelection(SAFEARRAY** result) override;
     IFACEMETHODIMP get_CanSelectMultiple(BOOL* result) override {
@@ -219,6 +238,9 @@ private:
     HWND hwnd_;
     const std::uint64_t instance_;
     std::uint64_t generation_ = 0;
+#if defined(FB2K_ENABLE_TEST_PROBES)
+    std::uint64_t test_focus_requests_ = 0;
+#endif
     std::vector<item> items_;
     // Weak only: rows retain their root, so strong root->row links would cycle.
     std::vector<AuditResultRow*> live_rows_;
@@ -273,7 +295,7 @@ public:
             bool value = true;
             if (property == UIA_IsEnabledPropertyId) value = owner_->enabled();
             if (property == UIA_HasKeyboardFocusPropertyId)
-                value = ::GetFocus() == owner_->window() &&
+                value = owner_->has_keyboard_focus() &&
                     (ListView_GetItemState(owner_->window(), index_, LVIS_FOCUSED) != 0);
             if (property == UIA_IsOffscreenPropertyId) {
                 UiaRect rect = {};
@@ -349,7 +371,8 @@ public:
         status = action_status();
         if (FAILED(status)) return status;
         if (!visible) return UIA_E_INVALIDOPERATION;
-        ::SetFocus(list);
+        status = owner_->SetFocus();
+        if (FAILED(status)) return status;
         status = action_status();
         if (FAILED(status)) return status;
         ListView_SetItemState(list, index_, LVIS_FOCUSED, LVIS_FOCUSED);

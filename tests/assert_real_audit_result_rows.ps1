@@ -313,10 +313,20 @@ function Assert-AuditUiaHiddenActions {
     if($List.Current.HasKeyboardFocus){
       throw 'Re-shown Audit root retained a transient hidden focus identity'
     }
-    $List.SetFocus()
-    if(-not $List.Current.HasKeyboardFocus -or
-       [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $listHwnd){
-      throw "Re-shown Audit container focus did not reach the native list: actual=$([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)); list=$listHwnd; detail=$detail; visible=$([MetadataIsolationWindowLocator]::IsWindowVisible($listHwnd))"
+    $callsBefore=[MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x67,[IntPtr]::new(6),[IntPtr]::Zero).ToInt64()
+    $focusError=$null
+    try {$List.SetFocus()} catch {$focusError=$_}
+    if($null -ne $focusError -or -not $List.Current.HasKeyboardFocus -or
+       [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $listHwnd -or
+       [MetadataIsolationWindowLocator]::GetForegroundWindow() -ne $Dialog){
+      $callsAfter=[MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x67,[IntPtr]::new(6),[IntPtr]::Zero).ToInt64()
+      $actual=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
+      $foreground=[MetadataIsolationWindowLocator]::GetForegroundWindow()
+      # Diagnose, never waive, a managed positive failure with the very same
+      # actual production root method called through the restricted GUI probe.
+      $direct=[MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x67,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+      $scope=if($hiddenWindow -eq $Dialog){'dialog'}else{'list'}
+      throw "Re-shown Audit focus failed: scope=$scope; actual=$actual; foreground=$foreground; expected_list=$listHwnd; expected_dialog=$Dialog; provider_calls=$callsBefore/$callsAfter; direct_result=$direct; direct_focus=$([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)); direct_foreground=$([MetadataIsolationWindowLocator]::GetForegroundWindow()); error=$focusError"
     }
     $Rows[1].SetFocus()
     if(-not $Rows[1].Current.HasKeyboardFocus){throw 'Re-shown Audit row focus failed'}
