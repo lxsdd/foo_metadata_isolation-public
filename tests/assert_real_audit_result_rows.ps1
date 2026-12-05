@@ -435,6 +435,141 @@ function Assert-AuditUiaEligibilityReentry {
   Write-Host 'PRODUCTION_AUDIT_UIA_ELIGIBILITY_REENTRY_RECOVERY=PASS'
 }
 
+function Assert-AuditNativeInputEligibility {
+  param([IntPtr]$Dialog, $List, $Rows, [int]$FoobarPid)
+  $listHwnd=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
+  $detail=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1212)
+  $button=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1206)
+  $first=$Rows[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $other=$Rows[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $identities=@($Rows | ForEach-Object {$_.GetRuntimeId() -join ','})
+  $count=[MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+  if($count -lt 0 -or $count -ge 0x10000 -or
+     [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+    throw 'Original physical-editor fixture has a stale counter or existing Properties window'
+  }
+  foreach($state in @(
+      @{Window=$listHwnd;Hide=$true},@{Window=$Dialog;Hide=$true},
+      @{Window=$listHwnd;Hide=$false},@{Window=$Dialog;Hide=$false})){
+    $first.Select()
+    [void][MetadataIsolationWindowLocator]::SendMessage($Dialog,0x0028,$detail,[IntPtr]::new(1))
+    $text=[MetadataIsolationWindowLocator]::ReadEditText($detail)
+    $focusedItem=[MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1))
+    try {
+      if($state.Hide){
+        [void][MetadataIsolationWindowLocator]::ShowWindow($state.Window,0)
+        if([MetadataIsolationWindowLocator]::IsWindowVisible($listHwnd)){
+          throw 'Native input fixture did not become effectively hidden'
+        }
+      } else {
+        [void][MetadataIsolationWindowLocator]::EnableWindow($state.Window,$false)
+        if($List.Current.IsEnabled){throw 'Native input fixture did not become effectively disabled'}
+      }
+      # Actual native HWND input, not a call to the UIA action guard. END must
+      # not select the other physical source, and Enter must not open an editor.
+      foreach($message in @(
+          @{Id=0x100;Key=0x23},@{Id=0x101;Key=0x23},
+          @{Id=0x104;Key=0x23},@{Id=0x105;Key=0x23},
+          @{Id=0x102;Key=0x20},@{Id=0x106;Key=0x20},
+          @{Id=0x100;Key=0x0d},@{Id=0x101;Key=0x0d})){
+        [void][MetadataIsolationWindowLocator]::SendMessage($listHwnd,
+          [uint32]$message.Id,[IntPtr]::new($message.Key),[IntPtr]::new(1))
+        if(-not $first.Current.IsSelected -or $other.Current.IsSelected -or
+           [MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1 -or
+           [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $text -or
+           [MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1)) -ne $focusedItem -or
+           [MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne $count -or
+           [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+          throw 'Ineligible native key input changed a physical target, details, focus item or editor dispatch'
+        }
+      }
+      # Exercise the shared production command as well, bypassing native
+      # button/input delivery. UI eligibility must still protect Properties.
+      [void][MetadataIsolationWindowLocator]::SendMessage($Dialog,0x111,[IntPtr]::new(1206),$button)
+      if([MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne $count -or
+         [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+        throw 'Ineligible physical Properties command reached the real editor'
+      }
+    } finally {
+      if($state.Hide){[void][MetadataIsolationWindowLocator]::ShowWindow($state.Window,8)}
+      else {[void][MetadataIsolationWindowLocator]::EnableWindow($state.Window,$true)}
+    }
+    if(($Rows[0].GetRuntimeId() -join ',') -cne $identities[0] -or
+       ($Rows[1].GetRuntimeId() -join ',') -cne $identities[1]){
+      throw 'Native input eligibility unexpectedly replaced physical result identities'
+    }
+  }
+  Write-Host 'PRODUCTION_AUDIT_NATIVE_INELIGIBLE_KEYS_AND_PROPERTIES=PASS'
+
+  # A mixed valid/invalid selected native model key must abort the whole
+  # command, rather than silently opening Properties for the surviving subset.
+  $first.Select()
+  $other.AddToSelection()
+  try {
+    if([MetadataIsolationWindowLocator]::SendMessage(
+        $Dialog,0x8000+0x68,[IntPtr]::new(3),[IntPtr]::Zero).ToInt64() -ne 1){
+      throw 'Original invalid-row fixture could not replace the native model key'
+    }
+    [void][MetadataIsolationWindowLocator]::SendMessage($Dialog,0x111,[IntPtr]::new(1206),$button)
+    if([MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne $count -or
+       [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+      throw 'Partially valid physical selection opened a subset in Properties'
+    }
+  } finally {
+    if([MetadataIsolationWindowLocator]::SendMessage(
+        $Dialog,0x8000+0x68,[IntPtr]::new(4),[IntPtr]::Zero).ToInt64() -ne 1){
+      throw 'Original invalid-row fixture could not restore the native model key'
+    }
+  }
+  Write-Host 'PRODUCTION_AUDIT_PHYSICAL_EDITOR_INVALID_SELECTION_ATOMIC=PASS'
+
+  # Positive native keyboard recovery uses the same original control handler.
+  $first.Select()
+  $Rows[0].SetFocus()
+  [void][MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x100,[IntPtr]::new(0x23),[IntPtr]::new(1))
+  [void][MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x101,[IntPtr]::new(0x23),[IntPtr]::new(1))
+  $leaf=[regex]::Match($Rows[1].Current.Name,'track-0[12]\.mp3').Value
+  if($first.Current.IsSelected -or -not $other.Current.IsSelected -or
+     -not ([MetadataIsolationWindowLocator]::ReadEditText($detail)).Contains($leaf)){
+    throw 'Eligible native END input did not recover physical selection and detail'
+  }
+  Write-Host 'PRODUCTION_AUDIT_NATIVE_END_RECOVERY=PASS'
+
+  # Real foobar Properties, with one actual physical subsong-0 target. Close
+  # without editing; the enclosing original host byte/mtime oracles still apply.
+  $properties=[IntPtr]::Zero
+  try {
+    if(-not [MetadataIsolationWindowLocator]::PostMessage($Dialog,0x111,[IntPtr]::new(1206),$button)){
+      throw 'Visible physical Properties command could not be posted'
+    }
+    for($attempt=0;$attempt -lt 60;$attempt++){
+      $properties=[MetadataIsolationWindowLocator]::FindProperties($FoobarPid)
+      if($properties -ne [IntPtr]::Zero){break}
+      Start-Sleep -Milliseconds 100
+    }
+    if($properties -eq [IntPtr]::Zero){throw 'Real physical Properties window did not appear'}
+    if([MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne $count+1 -or
+       [MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x68,[IntPtr]::new(1),[IntPtr]::Zero).ToInt64() -ne 1 -or
+       [MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x68,[IntPtr]::new(2),[IntPtr]::Zero).ToInt64() -ne 0){
+      throw 'Actual Properties dispatch did not contain exactly the chosen physical target'
+    }
+  } finally {
+    if($properties -ne [IntPtr]::Zero){
+      [void][MetadataIsolationWindowLocator]::SendMessage($properties,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
+    }
+  }
+  for($attempt=0;$attempt -lt 40;$attempt++){
+    if([MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -eq [IntPtr]::Zero){break}
+    Start-Sleep -Milliseconds 50
+  }
+  if([MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+    throw 'Read-only Properties inspection did not close cleanly'
+  }
+  Write-Host 'PRODUCTION_AUDIT_PHYSICAL_EDITOR_REAL_OPEN_CLOSE=PASS'
+  $first.Select()
+  $Rows[0].SetFocus()
+}
+
 function Assert-AuditUiaInterruptedAction {
   param([scriptblock]$Action)
   $rejected=$false

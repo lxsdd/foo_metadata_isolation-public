@@ -116,6 +116,7 @@ constexpr UINT WM_AUDIT_TEST_LIBRARY_FAILURE = WM_APP + 0x64;
 constexpr UINT WM_AUDIT_TEST_ACTION_REENTRY = WM_APP + 0x65;
 constexpr UINT WM_AUDIT_TEST_HIT_TEST = WM_APP + 0x66;
 constexpr UINT WM_AUDIT_TEST_PROVIDER_ACTION = WM_APP + 0x67;
+constexpr UINT WM_AUDIT_TEST_PHYSICAL_EDITOR = WM_APP + 0x68;
 #endif
 
 constexpr int k_filter_problems = 0;
@@ -739,21 +740,41 @@ public:
         DestroyWindow(m_window);
     }
 
+    bool result_input_available() const {
+        return !m_refreshing_list && m_result_provider &&
+            m_result_provider->window() == m_list &&
+            SUCCEEDED(m_result_provider->action_status());
+    }
+
     void edit_selected_physical() {
         if (m_scan) return;
+        if (!result_input_available()) return;
+        const auto provider = m_result_provider;
+        const auto generation = provider->generation();
+        const int expected = ListView_GetSelectedCount(m_list);
         metadb_handle_list selected;
         int item = -1;
         while ((item = ListView_GetNextItem(m_list, item, LVNI_SELECTED)) >= 0) {
             LVITEMW entry = {};
             entry.mask = LVIF_PARAM;
             entry.iItem = item;
-            if (!ListView_GetItem(m_list, &entry)) continue;
+            if (!ListView_GetItem(m_list, &entry)) return;
             const size_t row_index = static_cast<size_t>(entry.lParam);
-            if (row_index < m_rows.size() && m_rows[row_index].target.is_valid()) {
-                selected.add_item(m_rows[row_index].target);
-            }
+            if (row_index >= m_rows.size() || m_rows[row_index].target.is_empty() ||
+                m_rows[row_index].target->get_subsong() != 0) return;
+            selected.add_item(m_rows[row_index].target);
         }
-        if (selected.get_count() == 0) return;
+        // Never open a partial selection or a newly rebuilt row generation.
+        if (selected.get_count() == 0 || selected.get_count() != static_cast<size_t>(expected) ||
+            m_scan || !result_input_available() || m_result_provider.Get() != provider.Get() ||
+            provider->generation() != generation) return;
+#if defined(FB2K_ENABLE_TEST_PROBES)
+        ++m_test_physical_editor_dispatches;
+        m_test_physical_editor_targets = selected.get_count();
+        m_test_physical_editor_virtual_targets = 0;
+        for (const auto& target : selected)
+            if (target->get_subsong() != 0) ++m_test_physical_editor_virtual_targets;
+#endif
         if (!standard_commands::context_file_properties(selected, ::contextmenu_item::caller_undefined)) {
             popup_message::g_show(
                 "foobar2000 did not open Properties for the selected physical files.",
@@ -1579,6 +1600,7 @@ public:
                 return 0;
             }
             case LVN_KEYDOWN: {
+                if (!result_input_available()) return 0;
                 const auto* key = reinterpret_cast<NMLVKEYDOWN*>(header);
                 if (key->wVKey == VK_RETURN) {
                     edit_selected_physical();
@@ -1700,6 +1722,31 @@ public:
                 SafeArrayDestroy(identity);
                 if (FAILED(hr)) return hr;
                 return index >= 0 ? static_cast<LRESULT>(index) + 1 : E_UNEXPECTED;
+            };
+            SetWindowLongPtrW(window, DWLP_MSGRESULT, probe());
+            return TRUE;
+        }
+        case WM_AUDIT_TEST_PHYSICAL_EDITOR: {
+            const auto probe = [&]() -> LRESULT {
+                wchar_t actions[8] = {}, runner_temp[2] = {};
+                if (GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, 8) != 4 ||
+                    wcscmp(actions, L"true") != 0 ||
+                    GetEnvironmentVariableW(L"RUNNER_TEMP", runner_temp, 2) == 0 ||
+                    self->m_scan || self->m_rows.size() != 2 || w_param > 4)
+                    return 0x10000;
+                if (w_param == 0) return self->m_test_physical_editor_dispatches;
+                if (w_param == 1) return static_cast<LRESULT>(self->m_test_physical_editor_targets);
+                if (w_param == 2) return static_cast<LRESULT>(self->m_test_physical_editor_virtual_targets);
+                if (l_param < 0 || l_param > 1 || !self->m_result_provider ||
+                    self->m_result_provider->items().size() != 2) return 0x10000;
+                LVITEMW item = {};
+                item.mask = LVIF_PARAM;
+                item.iItem = static_cast<int>(l_param);
+                // Corrupt/restore only the native test row's model key. The
+                // real editor must reject the entire mixed valid/invalid set.
+                item.lParam = w_param == 3 ? static_cast<LPARAM>(self->m_rows.size()) :
+                    self->m_result_provider->items()[static_cast<size_t>(l_param)].model;
+                return ListView_SetItem(self->m_list, &item) ? 1 : 0x10000;
             };
             SetWindowLongPtrW(window, DWLP_MSGRESULT, probe());
             return TRUE;
@@ -1882,6 +1929,9 @@ private:
 #if defined(FB2K_ENABLE_TEST_PROBES)
     bool m_test_fail_next_library_enumeration = false;
     int m_test_action_reentry = 0;
+    unsigned m_test_physical_editor_dispatches = 0;
+    size_t m_test_physical_editor_targets = 0;
+    size_t m_test_physical_editor_virtual_targets = 0;
 #endif
     bool m_modeless_registered = false;
     bool m_refreshing_list = false;

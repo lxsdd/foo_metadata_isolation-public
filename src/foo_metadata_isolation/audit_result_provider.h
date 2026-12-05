@@ -490,6 +490,12 @@ inline HRESULT AuditResultList::GetSelection(SAFEARRAY** result) {
 inline LRESULT CALLBACK audit_result_accessibility_proc(HWND hwnd, UINT message,
         WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR context) {
     auto* provider = reinterpret_cast<AuditResultList*>(context);
+    // Native key messages can reach an HWND through automation or queued input
+    // even after its list/dialog became hidden or disabled. Block before the
+    // SDK control changes selection or forwards Enter/Ctrl shortcuts.
+    if (message >= WM_KEYFIRST && message <= WM_KEYLAST &&
+        FAILED(provider->action_status()))
+        return 0;
     if (message == WM_SETFOCUS && FAILED(provider->action_status())) {
         Microsoft::WRL::ComPtr<AuditResultList> keep(provider);
         // UIA's HWND proxy can focus the native control before/without calling

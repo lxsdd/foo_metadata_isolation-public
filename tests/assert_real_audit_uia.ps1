@@ -125,6 +125,23 @@ public static class MetadataIsolationWindowLocator {
     if(SendMessage(window,0x8000+0x65,new IntPtr(mode),IntPtr.Zero).ToInt64()!=1)
       throw new InvalidOperationException("Disposable original Audit action reentry probe rejected");
   }
+  public static IntPtr FindProperties(int processId) {
+    IntPtr found=IntPtr.Zero;
+    int count=0;
+    EnumWindows((window, ignored) => {
+      uint owner;
+      GetWindowThreadProcessId(window,out owner);
+      if(owner!=(uint)processId || !IsWindowVisible(window))return true;
+      var name=new StringBuilder(512);
+      GetWindowTextW(window,name,name.Capacity);
+      if(name.ToString().StartsWith("Properties",StringComparison.Ordinal)) {
+        found=window; count++;
+      }
+      return true;
+    },IntPtr.Zero);
+    if(count>1)throw new InvalidOperationException("Ambiguous native foobar Properties windows");
+    return found;
+  }
   public static IntPtr FindOwned(int processId, string title) {
     IntPtr found=IntPtr.Zero;
     int count=0;
@@ -759,6 +776,7 @@ Write-Host 'PRODUCTION_AUDIT_UIA_FOCUS_REENTRY_RECOVERY=PASS'
 Assert-AuditUiaDisabledActions $window $uiList $pair
 Assert-AuditUiaHiddenActions $window $uiList $pair
 Assert-AuditUiaEligibilityReentry $window $uiList $pair
+Assert-AuditNativeInputEligibility $window $uiList $pair $FoobarPid
 Assert-AuditUiaHitTesting $window $uiList $pair
 $firstPattern=$pair[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
 $otherPattern=$pair[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
