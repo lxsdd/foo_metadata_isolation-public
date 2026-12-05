@@ -100,6 +100,9 @@ function Assert-AuditClipboardSnapshot {
       @{Window=$listHwnd;Mode='hide'},@{Window=$Dialog;Mode='hide'},
       @{Window=$listHwnd;Mode='disable'},@{Window=$Dialog;Mode='disable'},
       @{Window=$Dialog;Mode='minimize'})){
+    # Keep focus outside a child that will be hidden. Capture the post-state
+    # only after the synchronous native detail read, as in the visibility test.
+    [void][MetadataIsolationWindowLocator]::SendMessage($Dialog,0x0028,$detail,[IntPtr]::new(1))
     try {
       if($state.Mode -eq 'hide'){[void][MetadataIsolationWindowLocator]::ShowWindow($state.Window,0)}
       elseif($state.Mode -eq 'minimize'){[void][MetadataIsolationWindowLocator]::ShowWindow($Dialog,6)}
@@ -109,12 +112,16 @@ function Assert-AuditClipboardSnapshot {
          ($state.Mode -eq 'minimize' -and -not [MetadataIsolationWindowLocator]::IsIconic($Dialog))){
         throw 'Native clipboard eligibility fixture did not enter its required state'
       }
-      $focus=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
       $text=[MetadataIsolationWindowLocator]::ReadEditText($detail)
+      $focus=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
       & $rejectCopy
-      if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $focus -or
-         [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $text){
-        throw 'Ineligible clipboard export changed original native focus/detail'
+      $afterText=[MetadataIsolationWindowLocator]::ReadEditText($detail)
+      $focusChanged=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $focus
+      $detailChanged=$afterText -cne $text
+      if($focusChanged -or $detailChanged){
+        throw ("Ineligible copy postimage: mode=" + $state.Mode +
+          "; dialog_scope=" + ($state.Window -eq $Dialog) +
+          "; focus_changed=" + $focusChanged + "; detail_changed=" + $detailChanged)
       }
     } finally {
       if($state.Mode -eq 'hide'){[void][MetadataIsolationWindowLocator]::ShowWindow($state.Window,8)}
