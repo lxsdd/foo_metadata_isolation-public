@@ -761,7 +761,7 @@ public:
             if (!ListView_GetItem(m_list, &entry)) return;
             const size_t row_index = static_cast<size_t>(entry.lParam);
             if (row_index >= m_rows.size() || m_rows[row_index].target.is_empty() ||
-                m_rows[row_index].target->get_subsong() != 0) return;
+                m_rows[row_index].target->get_subsong_index() != 0) return;
             selected.add_item(m_rows[row_index].target);
         }
         // Never open a partial selection or a newly rebuilt row generation.
@@ -773,7 +773,7 @@ public:
         m_test_physical_editor_targets = selected.get_count();
         m_test_physical_editor_virtual_targets = 0;
         for (const auto& target : selected)
-            if (target->get_subsong() != 0) ++m_test_physical_editor_virtual_targets;
+            if (target->get_subsong_index() != 0) ++m_test_physical_editor_virtual_targets;
 #endif
         if (!standard_commands::context_file_properties(selected, ::contextmenu_item::caller_undefined)) {
             popup_message::g_show(
