@@ -370,37 +370,55 @@ function Assert-AuditUiaEligibilityReentry {
   $identities=@($Rows | ForEach-Object {$_.GetRuntimeId() -join ','})
   $leaf=[regex]::Match($Rows[0].Current.Name,'track-0[12]\.mp3').Value
   foreach($mode in @(3,4)){
-    $first.Select()
-    [void][MetadataIsolationWindowLocator]::SendMessage($Dialog,0x0028,$detail,[IntPtr]::new(1))
-    if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $detail){
-      throw 'Original eligibility reentry fixture could not focus read-only detail'
-    }
-    try {
-      [MetadataIsolationWindowLocator]::ArmActionReentry($Dialog,$mode)
-      $state=if($mode -eq 3){'Hidden'}else{'Disabled'}
-      Assert-AuditUiaInactiveAction { $other.Select() } $state
-      if(($mode -eq 3 -and [MetadataIsolationWindowLocator]::IsWindowVisible($listHwnd)) -or
-         ($mode -eq 4 -and [MetadataIsolationWindowLocator]::IsWindowEnabled($listHwnd))){
-        throw 'Original notification did not change Audit input eligibility'
+    foreach($route in @('COM','UIA')){
+      $first.Select()
+      [void][MetadataIsolationWindowLocator]::SendMessage($Dialog,0x0028,$detail,[IntPtr]::new(1))
+      if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $detail){
+        throw 'Original eligibility reentry fixture could not focus read-only detail'
       }
-      # Clearing the original selection was valid before the callback. Applying
-      # the cached second-row index after that callback must never happen.
-      if($first.Current.IsSelected -or $other.Current.IsSelected -or
-         [MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 0 -or
-         [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne 'No result selected.' -or
-         [MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog) -or
-         [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $detail){
-        throw 'UIA continued physical selection after native eligibility changed'
+      try {
+        [MetadataIsolationWindowLocator]::ArmActionReentry($Dialog,$mode)
+        $state=if($mode -eq 3){'Hidden'}else{'Disabled'}
+        if($route -eq 'COM'){
+          $expected=if($mode -eq 3){1}else{2}
+          $actual=[MetadataIsolationWindowLocator]::SendMessage(
+            $Dialog,0x8000+0x67,[IntPtr]::new(1),[IntPtr]::new(1)).ToInt64()
+          if($actual -ne $expected){throw "Original COM eligibility reentry returned $actual instead of $expected"}
+        } else {
+          Assert-AuditUiaInactiveAction { $other.Select() } $state
+        }
+        if(($mode -eq 3 -and [MetadataIsolationWindowLocator]::IsWindowVisible($listHwnd)) -or
+           ($mode -eq 4 -and [MetadataIsolationWindowLocator]::IsWindowEnabled($listHwnd))){
+          throw 'Original notification did not change Audit input eligibility'
+        }
+        # The valid clear precedes the callback. Neither route may continue
+        # onto the second physical target or retain its actionable metadata.
+        $changes=@()
+        $firstSelected=$first.Current.IsSelected
+        $otherSelected=$other.Current.IsSelected
+        if($firstSelected -or $otherSelected){$changes+='selected identity'}
+        $selected=[MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+        if($selected -ne 0){$changes+='selected count'}
+        $text=[MetadataIsolationWindowLocator]::ReadEditText($detail)
+        if($text -cne 'No result selected.'){$changes+='detail'}
+        $editEnabled=[MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog)
+        if($editEnabled){$changes+='Properties eligibility'}
+        $focus=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
+        if($focus -ne $detail){$changes+='keyboard focus'}
+        if($changes.Count){
+          throw "Original eligibility reentry postimage failed: mode=$mode; route=$route; fields=$($changes -join ', '); first=$firstSelected; other=$otherSelected; selected=$selected; edit=$editEnabled; focus=$focus; expected_detail=$detail; text=$text"
+        }
+      } finally {
+        [void][MetadataIsolationWindowLocator]::ShowWindow($listHwnd,8)
+        [void][MetadataIsolationWindowLocator]::EnableWindow($listHwnd,$true)
       }
-    } finally {
-      [void][MetadataIsolationWindowLocator]::ShowWindow($listHwnd,8)
-      [void][MetadataIsolationWindowLocator]::EnableWindow($listHwnd,$true)
+      if(($Rows[0].GetRuntimeId() -join ',') -cne $identities[0] -or
+         ($Rows[1].GetRuntimeId() -join ',') -cne $identities[1]){
+        throw 'Input eligibility reentry unexpectedly replaced physical result identities'
+      }
+      Assert-AuditUiaSelection $Dialog $Rows[0] $leaf
+      Write-Host ("PRODUCTION_AUDIT_UIA_ELIGIBILITY_REENTRY_"+$mode+"_"+$route+"=PASS")
     }
-    if(($Rows[0].GetRuntimeId() -join ',') -cne $identities[0] -or
-       ($Rows[1].GetRuntimeId() -join ',') -cne $identities[1]){
-      throw 'Input eligibility reentry unexpectedly replaced physical result identities'
-    }
-    Assert-AuditUiaSelection $Dialog $Rows[0] $leaf
   }
   Write-Host 'PRODUCTION_AUDIT_UIA_ELIGIBILITY_REENTRY_RECOVERY=PASS'
 }
