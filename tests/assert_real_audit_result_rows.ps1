@@ -1,3 +1,128 @@
+function Assert-AuditUiaRootVisibility {
+  param([IntPtr]$Dialog, $List, $Rows, [int]$FoobarPid)
+  $listHwnd=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
+  $detail=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1212)
+  $button=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1206)
+  $identities=@($Rows | ForEach-Object {$_.GetRuntimeId() -join ','})
+  $selection=$List.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+  $dispatches=[MetadataIsolationWindowLocator]::SendMessage(
+    $Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+  if($dispatches -lt 0 -or $dispatches -ge 0x10000){
+    throw 'Original visibility fixture physical editor counter unavailable'
+  }
+  foreach($state in @(
+      @{Window=$listHwnd;Mode='hide';Offscreen=$true},
+      @{Window=$Dialog;Mode='hide';Offscreen=$true},
+      @{Window=$Dialog;Mode='minimize';Offscreen=$true},
+      @{Window=$listHwnd;Mode='disable';Offscreen=$false},
+      @{Window=$Dialog;Mode='disable';Offscreen=$false})){
+    [void][MetadataIsolationWindowLocator]::SendMessage($Dialog,0x0028,$detail,[IntPtr]::new(1))
+    try {
+      if($state.Mode -eq 'hide'){
+        [void][MetadataIsolationWindowLocator]::ShowWindow($state.Window,0)
+        if([MetadataIsolationWindowLocator]::IsWindowVisible($listHwnd)){
+          throw 'Original root geometry hide fixture remained visible'
+        }
+      } elseif($state.Mode -eq 'minimize'){
+        [void][MetadataIsolationWindowLocator]::ShowWindow($Dialog,6)
+        if(-not [MetadataIsolationWindowLocator]::IsIconic($Dialog) -or
+           -not [MetadataIsolationWindowLocator]::IsWindowVisible($listHwnd)){
+          throw 'Original minimized fixture did not retain visible native child styles'
+        }
+      } else {
+        [void][MetadataIsolationWindowLocator]::EnableWindow($state.Window,$false)
+      }
+      # Hiding/minimizing/disabling can legitimately change native focus.
+      # Only the subsequent read queries and rejected inputs must be no-ops.
+      $beforeSelection=@($selection.Current.GetSelection() | ForEach-Object {$_.GetRuntimeId() -join ','}) -join ';'
+      $beforeDetail=[MetadataIsolationWindowLocator]::ReadEditText($detail)
+      $beforeFocus=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
+      $beforeItem=[MetadataIsolationWindowLocator]::SendMessage(
+        $listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1))
+      $beforeScroll=[MetadataIsolationAuditKeyboard]::VerticalScrollState($listHwnd) -join ','
+      $expected=if($state.Offscreen){3}else{0}
+      if([MetadataIsolationWindowLocator]::SendMessage(
+          $Dialog,0x8000+0x68,[IntPtr]::new(6),[IntPtr]::Zero).ToInt64() -ne $expected){
+        throw "Production COM root visibility/bounds disagree: $($state.Mode)"
+      }
+      $bounds=$List.Current.BoundingRectangle
+      if($List.Current.IsOffscreen -ne $state.Offscreen -or
+         ($state.Offscreen -and ($bounds.Width -gt 0 -or $bounds.Height -gt 0)) -or
+         (-not $state.Offscreen -and ($bounds.Width -le 0 -or $bounds.Height -le 0))){
+        throw "Managed UIA root visibility/bounds disagree: $($state.Mode)"
+      }
+      foreach($row in $Rows){
+        $rect=$row.Current.BoundingRectangle
+        if($row.Current.IsOffscreen -ne $state.Offscreen -or
+           ($state.Offscreen -and ($rect.Width -gt 0 -or $rect.Height -gt 0)) -or
+           (-not $state.Offscreen -and ($rect.Width -le 0 -or $rect.Height -le 0))){
+          throw "Original physical row visibility/bounds disagree: $($state.Mode)"
+        }
+      }
+      if($state.Mode -eq 'minimize'){
+        # All six actual COM actions must reject before native activation,
+        # scrolling, selection or focus; no managed focus router is involved.
+        foreach($action in 0..5){
+          if([MetadataIsolationWindowLocator]::SendMessage(
+              $Dialog,0x8000+0x67,[IntPtr]::new($action),[IntPtr]::new(1)).ToInt64() -ne 1){
+            throw "Minimized original Audit accepted COM input: $action"
+          }
+        }
+        foreach($key in @(0x23,0x0d)){
+          [void][MetadataIsolationWindowLocator]::SendMessage(
+            $listHwnd,0x100,[IntPtr]::new($key),[IntPtr]::new(1))
+          [void][MetadataIsolationWindowLocator]::SendMessage(
+            $listHwnd,0x101,[IntPtr]::new($key),[IntPtr]::new(1))
+        }
+        [void][MetadataIsolationWindowLocator]::SendMessage($Dialog,0x111,[IntPtr]::new(1206),$button)
+        if(-not [MetadataIsolationWindowLocator]::IsIconic($Dialog) -or
+           $List.Current.HasKeyboardFocus -or $Rows[0].Current.HasKeyboardFocus -or
+           $Rows[1].Current.HasKeyboardFocus){
+          throw 'Minimized original Audit input activated or advertised focused results'
+        }
+        Write-Host 'PRODUCTION_AUDIT_MINIMIZED_COM_NATIVE_INPUT_AND_PROPERTIES_REJECTED=PASS'
+      }
+      $afterSelection=@($selection.Current.GetSelection() | ForEach-Object {$_.GetRuntimeId() -join ','}) -join ';'
+      if($afterSelection -cne $beforeSelection -or
+         [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $beforeDetail -or
+         [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $beforeFocus -or
+         [MetadataIsolationWindowLocator]::SendMessage(
+           $listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1)) -ne $beforeItem -or
+         ([MetadataIsolationAuditKeyboard]::VerticalScrollState($listHwnd) -join ',') -cne $beforeScroll -or
+         [MetadataIsolationWindowLocator]::SendMessage(
+           $Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne $dispatches -or
+         [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+        throw "Original visibility queries/input changed physical selection, detail, focus, scroll or editor: $($state.Mode)"
+      }
+    } finally {
+      if($state.Mode -eq 'hide'){[void][MetadataIsolationWindowLocator]::ShowWindow($state.Window,8)}
+      elseif($state.Mode -eq 'minimize'){[void][MetadataIsolationWindowLocator]::ShowWindow($Dialog,9)}
+      else {[void][MetadataIsolationWindowLocator]::EnableWindow($state.Window,$true)}
+    }
+    $recovered=$false
+    for($attempt=0;$attempt -lt 40;$attempt++){
+      $bounds=$List.Current.BoundingRectangle
+      if(-not $List.Current.IsOffscreen -and $bounds.Width -gt 0 -and $bounds.Height -gt 0){
+        $recovered=$true;break
+      }
+      Start-Sleep -Milliseconds 25
+    }
+    if(-not $recovered -or
+       [MetadataIsolationWindowLocator]::SendMessage(
+         $Dialog,0x8000+0x68,[IntPtr]::new(6),[IntPtr]::Zero).ToInt64() -ne 0){
+      throw 'Original root did not recover visible native/UIA geometry'
+    }
+    foreach($index in 0..1){
+      $rect=$Rows[$index].Current.BoundingRectangle
+      if(($Rows[$index].GetRuntimeId() -join ',') -cne $identities[$index] -or
+         $Rows[$index].Current.IsOffscreen -or $rect.Width -le 0 -or $rect.Height -le 0){
+        throw 'Restored original row lost visible geometry or physical identity'
+      }
+    }
+  }
+  Write-Host 'PRODUCTION_AUDIT_ROOT_ROW_VISIBILITY_GEOMETRY_RECOVERY=PASS'
+}
+
 function Assert-AuditUiaSelectionSnapshot {
   param([IntPtr]$Dialog, $List, $Rows, [int]$FoobarPid)
   $listHwnd=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)

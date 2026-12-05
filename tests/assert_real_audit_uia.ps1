@@ -37,6 +37,7 @@ public static class MetadataIsolationWindowLocator {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr window, StringBuilder output, int maxCount);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr window, StringBuilder output, int maxCount);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr window, uint command);
   [DllImport("user32.dll")] public static extern bool IsChild(IntPtr parent, IntPtr child);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
@@ -791,6 +792,7 @@ Assert-AuditUiaHiddenActions $window $uiList $pair
 Assert-AuditUiaEligibilityReentry $window $uiList $pair
 Assert-AuditNativeInputEligibility $window $uiList $pair $FoobarPid
 Assert-AuditUiaSelectionSnapshot $window $uiList $pair $FoobarPid
+Assert-AuditUiaRootVisibility $window $uiList $pair $FoobarPid
 Assert-AuditUiaHitTesting $window $uiList $pair
 $firstPattern=$pair[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
 $otherPattern=$pair[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)

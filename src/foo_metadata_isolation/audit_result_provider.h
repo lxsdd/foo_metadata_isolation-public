@@ -36,6 +36,12 @@ public:
     std::uint64_t instance() const noexcept { return instance_; }
     const std::vector<item>& items() const noexcept { return items_; }
     bool available() const noexcept { return hwnd_ && IsWindow(hwnd_); }
+    bool visible() const noexcept {
+        if (!available() || !IsWindowVisible(hwnd_)) return false;
+        const HWND frame = GetAncestor(hwnd_, GA_ROOT);
+        // Child visible styles survive minimizing a modeless native dialog.
+        return frame && !IsIconic(frame);
+    }
     bool enabled() const noexcept {
         if (!available()) return false;
         // IsWindowEnabled tests only this HWND's disabled style. Native input
@@ -45,7 +51,7 @@ public:
         return true;
     }
     bool has_native_keyboard_focus() const noexcept {
-        return available() && enabled() && IsWindowVisible(hwnd_) &&
+        return visible() && enabled() &&
             ::GetFocus() == hwnd_ && GetForegroundWindow() == GetAncestor(hwnd_, GA_ROOT);
     }
 #if defined(FB2K_ENABLE_TEST_PROBES)
@@ -56,7 +62,7 @@ public:
         if (!enabled()) return UIA_E_ELEMENTNOTENABLED;
         // A live but hidden list (or hidden ancestor) is not an input target.
         // Offscreen rows in a visible list remain navigable/scrollable.
-        return IsWindowVisible(hwnd_) ? S_OK : UIA_E_INVALIDOPERATION;
+        return visible() ? S_OK : UIA_E_INVALIDOPERATION;
     }
     void invalidate();
     void remember(AuditResultRow* row) { live_rows_.push_back(row); }
@@ -113,6 +119,12 @@ public:
             result->vt = VT_BSTR;
             result->bstrVal = SysAllocString(L"Physical metadata audit results");
             if (!result->bstrVal) return E_OUTOFMEMORY;
+        } else if (property == UIA_IsOffscreenPropertyId) {
+            UiaRect bounds = {};
+            const HRESULT hr = get_BoundingRectangle(&bounds);
+            if (FAILED(hr)) return hr;
+            result->vt = VT_BOOL;
+            result->boolVal = bounds.width <= 0 || bounds.height <= 0 ? VARIANT_TRUE : VARIANT_FALSE;
         } else if (property == UIA_IsControlElementPropertyId ||
                    property == UIA_IsContentElementPropertyId ||
                    property == UIA_IsKeyboardFocusablePropertyId ||
@@ -151,6 +163,7 @@ public:
         if (!result) return E_POINTER;
         *result = {};
         if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (!visible()) return S_OK;
         RECT rect = {};
         if (!GetWindowRect(hwnd_, &rect)) return UIA_E_ELEMENTNOTAVAILABLE;
         *result = {static_cast<double>(rect.left), static_cast<double>(rect.top),
@@ -193,7 +206,7 @@ public:
         if (!(x >= (std::numeric_limits<LONG>::min)() && x <= (std::numeric_limits<LONG>::max)() &&
               y >= (std::numeric_limits<LONG>::min)() && y <= (std::numeric_limits<LONG>::max)()))
             return E_INVALIDARG;
-        if (!IsWindowVisible(hwnd_)) return S_OK;
+        if (!visible()) return S_OK;
         RECT bounds = {};
         if (!GetWindowRect(hwnd_, &bounds)) return UIA_E_ELEMENTNOTAVAILABLE;
         // Native item hit testing can resolve content beyond the viewport.
@@ -310,7 +323,7 @@ public:
             if (property == UIA_IsOffscreenPropertyId) {
                 UiaRect rect = {};
                 get_BoundingRectangle(&rect);
-                value = !IsWindowVisible(owner_->window()) || rect.width <= 0 || rect.height <= 0;
+                value = rect.width <= 0 || rect.height <= 0;
             }
             result->vt = VT_BOOL; result->boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
         }
@@ -351,7 +364,7 @@ public:
         if (!result) return E_POINTER;
         *result = {};
         if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (!IsWindowVisible(owner_->window())) return S_OK;
+        if (!owner_->visible()) return S_OK;
         RECT rect = {}, client = {}, clipped = {};
         if (!ListView_GetItemRect(owner_->window(), index_, &rect, LVIR_BOUNDS)) return S_OK;
         GetClientRect(owner_->window(), &client);

@@ -1732,11 +1732,29 @@ public:
                 if (GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, 8) != 4 ||
                     wcscmp(actions, L"true") != 0 ||
                     GetEnvironmentVariableW(L"RUNNER_TEMP", runner_temp, 2) == 0 ||
-                    self->m_scan || self->m_rows.size() != 2 || w_param > 5)
+                    self->m_scan || self->m_rows.size() != 2 || w_param > 6)
                     return 0x10000;
                 if (w_param == 0) return self->m_test_physical_editor_dispatches;
                 if (w_param == 1) return static_cast<LRESULT>(self->m_test_physical_editor_targets);
                 if (w_param == 2) return static_cast<LRESULT>(self->m_test_physical_editor_virtual_targets);
+                if (w_param == 6) {
+                    // Query the actual fragment and property provider, rather
+                    // than the managed HWND proxy's fallback visibility.
+                    if (!self->m_result_provider) return 0x10000;
+                    UiaRect bounds = {};
+                    VARIANT offscreen = {};
+                    const HRESULT geometry = self->m_result_provider->get_BoundingRectangle(&bounds);
+                    const HRESULT property = self->m_result_provider->GetPropertyValue(
+                        UIA_IsOffscreenPropertyId, &offscreen);
+                    const bool valid = SUCCEEDED(geometry) && SUCCEEDED(property) &&
+                        offscreen.vt == VT_BOOL &&
+                        ((bounds.width > 0 && bounds.height > 0) ||
+                         (bounds.width == 0 && bounds.height == 0));
+                    const LRESULT state = (offscreen.boolVal == VARIANT_TRUE ? 1 : 0) |
+                        (bounds.width == 0 && bounds.height == 0 ? 2 : 0);
+                    VariantClear(&offscreen);
+                    return valid ? state : 0x10000;
+                }
                 if (w_param == 5) {
                     // Query the actual production COM selection, including its
                     // failure out-parameter contract; no test-side mock rows.
