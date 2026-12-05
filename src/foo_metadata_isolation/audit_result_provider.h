@@ -120,8 +120,8 @@ public:
             result->bstrVal = SysAllocString(L"Physical metadata audit results");
             if (!result->bstrVal) return E_OUTOFMEMORY;
         } else if (property == UIA_BoundingRectanglePropertyId) {
-            // The HWND host can otherwise supply its retained native rectangle
-            // instead of the fragment's hidden/minimized geometry.
+            // Expose the fragment's effective geometry through this interface
+            // too. UIA's outer HWND router can still own the root rectangle.
             UiaRect bounds = {};
             const HRESULT hr = get_BoundingRectangle(&bounds);
             if (FAILED(hr)) return hr;

@@ -46,12 +46,25 @@ function Assert-AuditUiaRootVisibility {
         throw "Production COM root visibility/bounds disagree: $($state.Mode)"
       }
       $bounds=$List.Current.BoundingRectangle
+      $nativeRect=[MetadataIsolationWindowLocator]::NativeRectangle($listHwnd)
+      $empty=$bounds.Width -le 0 -and $bounds.Height -le 0
+      $nativeBounds=$bounds.Left -eq $nativeRect[0] -and $bounds.Top -eq $nativeRect[1] -and
+        $bounds.Width -eq $nativeRect[2] -and $bounds.Height -eq $nativeRect[3]
+      # The HWND router retains native window bounds even when this provider's
+      # fragment/property rectangles are empty. Require the exact native HWND
+      # identity/geometry plus offscreen=true; never accept arbitrary bounds.
       if($List.Current.IsOffscreen -ne $state.Offscreen -or
-         ($state.Offscreen -and ($bounds.Width -gt 0 -or $bounds.Height -gt 0)) -or
-         (-not $state.Offscreen -and ($bounds.Width -le 0 -or $bounds.Height -le 0))){
+         ($state.Offscreen -and -not ($empty -or $nativeBounds)) -or
+         (-not $state.Offscreen -and (-not $nativeBounds -or $empty))){
         throw ("Managed UIA root visibility/bounds disagree: mode=" + $state.Mode +
           "; expected_offscreen=" + $state.Offscreen + "; actual_offscreen=" + $List.Current.IsOffscreen +
           "; width=" + $bounds.Width + "; height=" + $bounds.Height)
+      }
+      if($state.Offscreen -and
+         [MetadataIsolationWindowLocator]::SendMessage(
+           $Dialog,0x8000+0x66,[IntPtr]::new($nativeRect[0]),
+           [IntPtr]::new($nativeRect[1])).ToInt64() -ne 0){
+        throw 'Offscreen root/native geometry exposed an actionable fragment hit'
       }
       foreach($row in $Rows){
         $rect=$row.Current.BoundingRectangle

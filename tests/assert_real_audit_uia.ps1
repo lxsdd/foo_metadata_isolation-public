@@ -38,6 +38,13 @@ public static class MetadataIsolationWindowLocator {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr window, StringBuilder output, int maxCount);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left,Top,Right,Bottom; }
+  [DllImport("user32.dll",SetLastError=true)] private static extern bool GetWindowRect(IntPtr window,out RECT rect);
+  public static int[] NativeRectangle(IntPtr window) {
+    RECT rect;
+    if(!GetWindowRect(window,out rect)) throw new InvalidOperationException("Native Audit rectangle unavailable");
+    return new int[] {rect.Left,rect.Top,rect.Right-rect.Left,rect.Bottom-rect.Top};
+  }
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr window, uint command);
   [DllImport("user32.dll")] public static extern bool IsChild(IntPtr parent, IntPtr child);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
