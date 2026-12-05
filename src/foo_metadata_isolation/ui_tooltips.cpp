@@ -95,15 +95,19 @@ dialog_tooltips::~dialog_tooltips() {
 void dialog_tooltips::reset() noexcept {
     if (m_window != nullptr && IsWindow(m_window)) DestroyWindow(m_window);
     m_window = nullptr;
+    m_dialog = nullptr;
     m_registered_count = 0;
 }
 
 bool dialog_tooltips::initialize(
     HWND dialog,
     std::span<const dialog_tooltip_definition> definitions) noexcept {
+    if (IsWindow(m_window) &&
+        GetWindowThreadProcessId(m_window, nullptr) != GetCurrentThreadId()) return false;
     reset();
     try {
-        if (dialog == nullptr || definitions.empty()) return false;
+        if (!IsWindow(dialog) || definitions.empty() ||
+            GetWindowThreadProcessId(dialog, nullptr) != GetCurrentThreadId()) return false;
         INITCOMMONCONTROLSEX controls = {sizeof(controls), ICC_WIN95_CLASSES};
         if (!InitCommonControlsEx(&controls)) return false;
         m_window = CreateWindowExW(
@@ -120,6 +124,7 @@ bool dialog_tooltips::initialize(
             core_api::get_my_instance(),
             nullptr);
         if (m_window == nullptr) return false;
+        m_dialog = dialog;
         SetWindowPos(
             m_window,
             HWND_TOPMOST,
@@ -150,7 +155,12 @@ bool dialog_tooltips::add_control(
     HWND control,
     const wchar_t* text) noexcept {
     try {
-        if (m_window == nullptr || dialog == nullptr || control == nullptr ||
+        // TTF_SUBCLASS requires the control and tooltip on the same thread.
+        // Bind help to the creating dialog, including nested native controls.
+        if (!IsWindow(m_window) || !IsWindow(dialog) || !IsChild(dialog, control) ||
+            m_dialog != dialog ||
+            GetWindowThreadProcessId(m_window, nullptr) != GetCurrentThreadId() ||
+            GetWindowThreadProcessId(control, nullptr) != GetCurrentThreadId() ||
             text == nullptr || text[0] == 0) return false;
         TOOLINFOW info = {};
         info.cbSize = sizeof(info);
@@ -158,6 +168,10 @@ bool dialog_tooltips::add_control(
         info.hwnd = dialog;
         info.uId = reinterpret_cast<UINT_PTR>(control);
         info.lpszText = const_cast<wchar_t*>(text);
+        TOOLINFOW existing = info;
+        existing.lpszText = nullptr; // Existence only: never copy text into the caller's string.
+        if (SendMessageW(m_window, TTM_GETTOOLINFOW, 0, reinterpret_cast<LPARAM>(&existing)))
+            return false; // Registration never silently replaces existing help.
         if (!SendMessageW(m_window, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info))) {
             return false;
         }
@@ -219,6 +233,15 @@ tooltip_runtime_probe_result run_tooltip_runtime_probe(bool dark_mode) noexcept 
             return result;
         }
 
+        // Failed initialization must retire its partial native registration.
+        {
+            dialog_tooltips partial;
+            const dialog_tooltip_definition invalid[] = {
+                {1, first_text}, {9999, second_text},
+            };
+            result.partial_registration_reset = !partial.initialize(parent, invalid) &&
+                partial.window() == nullptr && partial.registered_count() == 0;
+        }
         dialog_tooltips tooltips;
         if (!tooltips.initialize(parent, definitions)) {
             DestroyWindow(parent);
@@ -228,7 +251,56 @@ tooltip_runtime_probe_result run_tooltip_runtime_probe(bool dark_mode) noexcept 
         dark.AddDialogWithControls(parent);
         dark.AddCtrlAuto(tooltips.window());
         result.dpi = window_dpi(parent);
+        const HWND nested_parent = CreateWindowExW(
+            0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
+            160, 10, 140, 28, parent, nullptr, core_api::get_my_instance(), nullptr);
+        const HWND nested = nested_parent ? CreateWindowExW(
+            0, L"BUTTON", L"Nested", WS_CHILD | WS_VISIBLE,
+            0, 0, 120, 24, nested_parent, reinterpret_cast<HMENU>(3),
+            core_api::get_my_instance(), nullptr) : nullptr;
+        constexpr wchar_t nested_text[] = L"Help for a nested native control.";
+        // Preferences pages can themselves be child windows. Popup ownership
+        // is not a substitute for the exact dialog passed to initialize().
+        {
+            dialog_tooltips child_owner;
+            const dialog_tooltip_definition child_definitions[] = { {3, nested_text} };
+            result.child_dialog_registered = child_owner.initialize(nested_parent, child_definitions) &&
+                child_owner.registered_count() == 1;
+        }
+        result.nested_control_registered = nested &&
+            tooltips.add_control(parent, nested, nested_text);
+        result.requested_count += 1;
         result.registered_count = tooltips.registered_count();
+
+        const HWND foreign = CreateWindowExW(
+            0, L"STATIC", L"", WS_POPUP, 0, 0, 100, 100,
+            nullptr, nullptr, core_api::get_my_instance(), nullptr);
+        const HWND foreign_child = foreign ? CreateWindowExW(
+            0, L"BUTTON", L"Foreign", WS_CHILD,
+            0, 0, 40, 20, foreign, nullptr, core_api::get_my_instance(), nullptr) : nullptr;
+        const HWND retired = CreateWindowExW(
+            0, L"BUTTON", L"Retired", WS_CHILD,
+            0, 0, 40, 20, parent, nullptr, core_api::get_my_instance(), nullptr);
+        if (retired) DestroyWindow(retired);
+        const bool rejected = foreign && foreign_child && retired &&
+            !tooltips.add_control(foreign, first, second_text) &&
+            !tooltips.add_control(parent, foreign_child, second_text) &&
+            !tooltips.add_control(foreign, foreign_child, second_text) &&
+            !tooltips.add_control(parent, parent, second_text) &&
+            !tooltips.add_control(parent, retired, second_text) &&
+            !tooltips.add_control(parent, nullptr, second_text) &&
+            !tooltips.add_control(parent, first, nullptr) &&
+            !tooltips.add_control(parent, first, L"") &&
+            !tooltips.add_control(parent, first, L"Replacement help");
+        if (foreign) DestroyWindow(foreign);
+        wchar_t preserved[256] = {}, nested_buffer[256] = {};
+        result.scope_rejections_preserved = rejected &&
+            tooltips.registered_count() == result.registered_count &&
+            SendMessageW(tooltips.window(), TTM_GETTOOLCOUNT, 0, 0) == 3 &&
+            tooltip_text(tooltips.window(), parent, first, preserved, _countof(preserved)) &&
+            std::wcscmp(preserved, first_text) == 0 &&
+            tooltip_text(tooltips.window(), parent, nested, nested_buffer, _countof(nested_buffer)) &&
+            std::wcscmp(nested_buffer, nested_text) == 0;
 
         wchar_t first_buffer[256] = {};
         wchar_t second_buffer[256] = {};
@@ -243,24 +315,31 @@ tooltip_runtime_probe_result run_tooltip_runtime_probe(bool dark_mode) noexcept 
             std::wcscmp(first_buffer, second_buffer) != 0;
         result.unicode_roundtrip = first_read && std::wcscmp(first_buffer, first_text) == 0;
 
-        SendMessageW(tooltips.window(), TTM_SETDELAYTIME, TTDT_INITIAL, 10);
-        SendMessageW(tooltips.window(), TTM_SETDELAYTIME, TTDT_AUTOPOP, 100);
+        // Realistic hover timing: prior 10/100 ms artificial diagnostic
+        // windows may auto-dismiss before a hosted desktop paints the tip.
+        SendMessageW(tooltips.window(), TTM_SETDELAYTIME, TTDT_INITIAL, 200);
+        SendMessageW(tooltips.window(), TTM_SETDELAYTIME, TTDT_AUTOPOP, 5000);
         ShowWindow(parent, SW_SHOW);
         UpdateWindow(parent);
         SetForegroundWindow(parent);
         SetActiveWindow(parent);
         SetFocus(first);
+        result.parent_visible = IsWindowVisible(parent) != FALSE;
+        result.parent_foreground = GetForegroundWindow() == parent;
         RECT first_bounds = {};
         GetWindowRect(first, &first_bounds);
         SetCursorPos(
             first_bounds.left + (first_bounds.right - first_bounds.left) / 2,
             first_bounds.top + (first_bounds.bottom - first_bounds.top) / 2);
+        POINT cursor = {};
+        result.cursor_inside = GetCursorPos(&cursor) != FALSE &&
+            PtInRect(&first_bounds, cursor) != FALSE;
         INPUT input = {};
         input.type = INPUT_MOUSE;
         input.mi.dx = 1;
         input.mi.dy = 0;
         input.mi.dwFlags = MOUSEEVENTF_MOVE;
-        SendInput(1, &input, sizeof(input));
+        result.mouse_event_sent = SendInput(1, &input, sizeof(input)) == 1;
         MSG relay = {};
         relay.hwnd = first;
         relay.message = WM_MOUSEMOVE;
@@ -270,7 +349,7 @@ tooltip_runtime_probe_result run_tooltip_runtime_probe(bool dark_mode) noexcept 
         ClientToScreen(first, &relay.pt);
         PostMessageW(first, WM_MOUSEMOVE, 0, MAKELPARAM(5, 5));
         SendMessageW(tooltips.window(), TTM_RELAYEVENT, 0, reinterpret_cast<LPARAM>(&relay));
-        const ULONGLONG appear_deadline = GetTickCount64() + 1000;
+        const ULONGLONG appear_deadline = GetTickCount64() + 1800;
         while (IsWindowVisible(tooltips.window()) == FALSE &&
             GetTickCount64() < appear_deadline) {
             MSG message = {};
@@ -280,8 +359,26 @@ tooltip_runtime_probe_result run_tooltip_runtime_probe(bool dark_mode) noexcept 
             }
             Sleep(10);
         }
+        TOOLINFOW active = {};
+        active.cbSize = sizeof(active);
+        result.current_tool_present = SendMessageW(
+            tooltips.window(), TTM_GETCURRENTTOOLW, 0,
+            reinterpret_cast<LPARAM>(&active)) != FALSE;
         result.hover_appeared = IsWindowVisible(tooltips.window()) != FALSE;
-        SetCursorPos(first_bounds.right + 40, first_bounds.bottom + 40);
+        if (!result.hover_appeared) {
+            // Diagnostic only: an explicitly requested popup is NOT evidence
+            // that a user mouse-over tooltip appeared. Keep hover=false.
+            SendMessageW(tooltips.window(), TTM_POPUP, 0, 0);
+            result.forced_popup_visible = IsWindowVisible(tooltips.window()) != FALSE;
+            SendMessageW(tooltips.window(), TTM_POP, 0, 0);
+        }
+        RECT parent_bounds = {};
+        GetWindowRect(parent, &parent_bounds);
+        SetCursorPos(parent_bounds.right + 40, parent_bounds.bottom + 40);
+        result.mouse_leave_event_sent = SendInput(1, &input, sizeof(input)) == 1;
+        POINT outside = {};
+        result.cursor_outside = GetCursorPos(&outside) != FALSE &&
+            PtInRect(&parent_bounds, outside) == FALSE;
         SendMessageW(first, WM_MOUSELEAVE, 0, 0);
         const ULONGLONG dismiss_deadline = GetTickCount64() + 1000;
         while (IsWindowVisible(tooltips.window()) != FALSE &&
