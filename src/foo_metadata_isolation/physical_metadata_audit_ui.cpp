@@ -869,10 +869,44 @@ public:
     }
 
     void select_all() {
-        for (int index = 0, count = ListView_GetItemCount(m_list); index < count; ++index) {
-            ListView_SetItemState(m_list, index, LVIS_SELECTED, LVIS_SELECTED);
+        if (m_scan || !result_input_available()) return;
+        const auto provider = m_result_provider;
+        const auto generation = provider->generation();
+        const HWND list = m_list;
+        const int count = ListView_GetItemCount(list);
+        if (count <= 0) return;
+        const auto current = [&] {
+            // The child provider detaches before its Audit dialog is deleted.
+            // Check the pinned provider before touching window-owner members.
+            return provider->available() && provider->window() == list &&
+                provider->generation() == generation &&
+                !m_scan && result_input_available() && m_result_provider.Get() == provider.Get() &&
+                provider->items().size() == static_cast<size_t>(count) &&
+                ListView_GetItemCount(list) == count && provider->generation() == generation;
+        };
+        const auto matches = [&](int index) {
+            LVITEMW item = {};
+            item.mask = LVIF_PARAM;
+            item.iItem = index;
+            return ListView_GetItem(list, &item) && current() &&
+                provider->items()[static_cast<size_t>(index)].model == item.lParam;
+        };
+        if (!current() || ListView_GetSelectedCount(list) == count) return;
+        // Validate the entire visible model before changing any selection.
+        for (int index = 0; index < count; ++index)
+            if (!matches(index)) return;
+        for (int index = 0; index < count; ++index) {
+            if (!current() || !matches(index)) return;
+            const bool was_selected = ListView_GetItemState(list, index, LVIS_SELECTED) != 0;
+            const auto revision = provider->selection_revision();
+            if (!current()) return;
+            ListView_SetItemState(list, index, LVIS_SELECTED, LVIS_SELECTED);
+            // A native notification can rebuild the rows or replace selection.
+            // Stop before applying cached indices after either kind of reentry.
+            if (!current() ||
+                provider->selection_revision() != revision + (was_selected ? 0 : 1)) return;
         }
-        update_edit_enabled();
+        // Each native LVN_ITEMCHANGED already updates the live detail/button.
     }
 
     void on_column_click(int column) {
@@ -1589,16 +1623,26 @@ public:
 #if defined(FB2K_ENABLE_TEST_PROBES)
                     // Change native eligibility or enter the real sort/rebuild
                     // during the UIA call's original LVN_ITEMCHANGED callback.
-                    // Restricted to the disposable two-file test.
+                    // Restricted to the disposable two-file/48-file tests.
                     const auto* change = reinterpret_cast<NMLISTVIEW*>(header);
                     const bool deselected = (change->uOldState & LVIS_SELECTED) &&
                         !(change->uNewState & LVIS_SELECTED);
+                    const bool selected = (change->uNewState & LVIS_SELECTED) &&
+                        !(change->uOldState & LVIS_SELECTED);
                     const bool focused = (change->uNewState & LVIS_FOCUSED) &&
                         !(change->uOldState & LVIS_FOCUSED);
                     if ((m_test_action_reentry == 1 && deselected) ||
-                        (m_test_action_reentry == 2 && focused)) {
+                        (m_test_action_reentry == 2 && focused) ||
+                        (m_test_action_reentry == 5 && selected)) {
                         m_test_action_reentry = 0;
                         on_column_click(audit_valid_sort_column(g_cfg_audit_sort_col));
+                        return 0;
+                    }
+                    if (m_test_action_reentry == 6 && selected) {
+                        m_test_action_reentry = 0;
+                        ListView_SetItemState(m_list, -1, 0, LVIS_SELECTED);
+                        ListView_SetItemState(m_list, ListView_GetItemCount(m_list) - 1,
+                            LVIS_SELECTED, LVIS_SELECTED);
                         return 0;
                     }
                     if (deselected && (m_test_action_reentry == 3 || m_test_action_reentry == 4)) {
@@ -1893,8 +1937,15 @@ public:
             if (GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, 8) == 4 &&
                 wcscmp(actions, L"true") == 0 &&
                 GetEnvironmentVariableW(L"RUNNER_TEMP", runner_temp, 2) > 0 &&
-                !self->m_scan && self->m_rows.size() == 2 &&
-                (w_param >= 1 && w_param <= 4)) {
+                !self->m_scan &&
+                ((self->m_rows.size() == 2 && w_param >= 1 && w_param <= 4) ||
+                 (self->m_rows.size() == 48 && self->m_result_provider &&
+                    (w_param == 0 || w_param == 5 || w_param == 6)))) {
+                if (w_param == 0) {
+                    SetWindowLongPtrW(window, DWLP_MSGRESULT, static_cast<LRESULT>(
+                        self->m_result_provider->test_select_all_keyups() + 1));
+                    return TRUE;
+                }
                 self->m_test_action_reentry = static_cast<int>(w_param);
                 SetWindowLongPtrW(window, DWLP_MSGRESULT, TRUE);
                 return TRUE;

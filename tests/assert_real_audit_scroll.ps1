@@ -1,3 +1,109 @@
+function Invoke-AuditNativeSelectAll {
+  param([IntPtr]$Dialog, [IntPtr]$NativeList, [int]$FoobarPid)
+  $before=[MetadataIsolationWindowLocator]::SendMessage(
+    $Dialog,0x8000+0x65,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+  if($before -lt 1 -or $before -ge 0x10000){throw 'Original Ctrl+A key-up oracle unavailable'}
+  [MetadataIsolationAuditKeyboard]::SelectAll48($Dialog,$NativeList,[uint32]$FoobarPid)
+  # A real native A key-up must finish after the entire key-down handler,
+  # including any synchronous selection callback. Never retry the action.
+  for($attempt=0;$attempt -lt 80;$attempt++){
+    $after=[MetadataIsolationWindowLocator]::SendMessage(
+      $Dialog,0x8000+0x65,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+    if($after -eq $before+1){return}
+    if($after -ne $before){throw 'Unexpected original Ctrl+A completion count'}
+    Start-Sleep -Milliseconds 25
+  }
+  throw 'Real native Ctrl+A did not complete its key-up'
+}
+
+function Assert-AuditNativeSelectAll {
+  param([IntPtr]$Dialog, $List, [int]$FoobarPid)
+  $native=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
+  $detail=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1212)
+  $selection=$List.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+  $clipboard=[MetadataIsolationAuditKeyboard]::ClipboardSequence()
+  foreach($mode in @(5,6)){
+    $rows=Get-AuditScrollRows $List
+    if($rows.Count -ne 48){throw 'Original Ctrl+A fixture must contain all 48 physical files'}
+    $rows.Item(0).SetFocus()
+    foreach($row in @($selection.Current.GetSelection())){
+      $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).RemoveFromSelection()
+    }
+    if([MetadataIsolationWindowLocator]::SendMessage(
+        $native,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 0){
+      throw 'Native Ctrl+A reentry fixture did not start with an empty selection'
+    }
+    $first=$rows.Item(0)
+    $firstPattern=$first.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+    $firstId=$first.GetRuntimeId() -join ','
+    $expected=if($mode -eq 5){$first.Current.Name}else{$rows.Item(47).Current.Name}
+    $lastId=$rows.Item(47).GetRuntimeId() -join ','
+    $leaf=[regex]::Match($expected,'track-[0-9]{2}\.mp3').Value
+    if([string]::IsNullOrEmpty($leaf)){throw 'Ctrl+A callback fixture lost its physical filename'}
+    [MetadataIsolationWindowLocator]::ArmActionReentry($Dialog,$mode)
+    Invoke-AuditNativeSelectAll $Dialog $native $FoobarPid
+    $after=@($selection.Current.GetSelection())
+    if($after.Count -ne 1 -or $after[0].Current.Name -cne $expected -or
+       [MetadataIsolationWindowLocator]::SendMessage(
+         $native,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1 -or
+       -not ([MetadataIsolationWindowLocator]::ReadEditText($detail)).Contains($leaf) -or
+       [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $native){
+      throw "Original Ctrl+A continued onto another physical target after callback mode $mode"
+    }
+    if($mode -eq 5){
+      if(($after[0].GetRuntimeId() -join ',') -ceq $firstId){
+        throw 'Sort callback did not actually replace the native row generation'
+      }
+      Assert-AuditUiaStale $first $firstPattern
+    } else {
+      if(($after[0].GetRuntimeId() -join ',') -cne $lastId -or
+         ($first.GetRuntimeId() -join ',') -cne $firstId -or $firstPattern.Current.IsSelected){
+        throw 'Same-generation callback replacement lost the intended live physical identity'
+      }
+    }
+    if([MetadataIsolationAuditKeyboard]::ClipboardSequence() -ne $clipboard -or
+       [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+      throw 'Interrupted native Ctrl+A copied data or opened physical Properties'
+    }
+  }
+  Write-Host 'PRODUCTION_AUDIT_NATIVE_CTRL_A_SORT_SELECTION_REENTRY_FENCE=PASS'
+
+  $rows=Get-AuditScrollRows $List
+  $rows.Item(0).SetFocus()
+  foreach($row in @($selection.Current.GetSelection())){
+    $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).RemoveFromSelection()
+  }
+  $ids=@($rows | ForEach-Object {$_.GetRuntimeId() -join ','})
+  $focusItem=[MetadataIsolationWindowLocator]::SendMessage(
+    $native,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1))
+  foreach($pass in 1..2){
+    Invoke-AuditNativeSelectAll $Dialog $native $FoobarPid
+    $selected=@($selection.Current.GetSelection())
+    if($selected.Count -ne 48 -or [MetadataIsolationWindowLocator]::SendMessage(
+         $native,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 48){
+      throw 'Eligible native Ctrl+A did not select the complete original 48-file result set'
+    }
+    for($index=0;$index -lt 48;$index++){
+      if(($selected[$index].GetRuntimeId() -join ',') -cne $ids[$index]){
+        throw 'Native Ctrl+A changed a physical runtime identity'
+      }
+    }
+    if([MetadataIsolationWindowLocator]::ReadEditText($detail) -cne
+         '48 results selected. Select one to read its details.' -or
+       [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $native -or
+       [MetadataIsolationWindowLocator]::SendMessage(
+         $native,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1)) -ne $focusItem -or
+       [MetadataIsolationAuditKeyboard]::ClipboardSequence() -ne $clipboard -or
+       [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+      throw 'Complete/repeated native Ctrl+A changed focus, detail, clipboard or physical editor state'
+    }
+  }
+  foreach($row in @($selection.Current.GetSelection())){
+    $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).RemoveFromSelection()
+  }
+  Write-Host 'PRODUCTION_AUDIT_NATIVE_CTRL_A_48_COMPLETE_IDEMPOTENT=PASS'
+}
+
 # Original-host continuation, dot-sourced after the Audit native/MSAA/UIA oracles.
 function Assert-UnavailableAuditScroll {
   param($Pattern)
@@ -25,7 +131,7 @@ function Get-AuditScrollRows {
 
 function Assert-AuditUiaScrolling {
   param([IntPtr]$Dialog, $List, [string]$Fixture,
-    [scriptblock]$InvokeMany, [scriptblock]$InvokeOne)
+    [scriptblock]$InvokeMany, [scriptblock]$InvokeOne, [int]$FoobarPid)
   if($env:GITHUB_ACTIONS -cne 'true' -or -not $env:RUNNER_TEMP){
     throw 'Audit scroll regression requires disposable GitHub Windows runner'
   }
@@ -145,6 +251,7 @@ function Assert-AuditUiaScrolling {
     throw 'Retained ScrollItem resurrected a hidden physical selection'
   }
   Write-Host 'PRODUCTION_AUDIT_UIA_STALE_HIDDEN_SCROLL_REJECTED=PASS'
+  Assert-AuditNativeSelectAll $Dialog $List $FoobarPid
   $report=& $InvokeOne $canonical
   if([IO.Path]::GetFullPath($report) -ne "$canonical.metadata-isolation-probe.txt" -or
      -not (Select-String -LiteralPath $report -Pattern '^audit_selection_dispatched=true$' -Quiet)){

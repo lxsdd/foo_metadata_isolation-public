@@ -57,6 +57,8 @@ public:
     }
 #if defined(FB2K_ENABLE_TEST_PROBES)
     std::uint64_t test_focus_requests() const noexcept { return test_focus_requests_; }
+    std::uint64_t test_select_all_keyups() const noexcept { return test_select_all_keyups_; }
+    void note_test_select_all_keyup() noexcept { ++test_select_all_keyups_; }
 #endif
     HRESULT action_status() const noexcept {
         if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
@@ -80,7 +82,13 @@ public:
     }
     HRESULT row(int index, IRawElementProviderFragment** result);
     void selection_changed(const NMLISTVIEW& change) {
-        if ((change.uNewState ^ change.uOldState) & LVIS_SELECTED) ++selection_revision_;
+        const bool selection_changed = ((change.uNewState ^ change.uOldState) & LVIS_SELECTED) != 0;
+        if (selection_changed) ++selection_revision_;
+        if (change.iItem < 0) {
+            if (selection_changed && available())
+                UiaRaiseAutomationEvent(this, UIA_Selection_InvalidatedEventId);
+            return;
+        }
         Microsoft::WRL::ComPtr<IRawElementProviderFragment> fragment;
         if (FAILED(row(change.iItem, &fragment)) || !fragment) return;
         Microsoft::WRL::ComPtr<IRawElementProviderSimple> provider;
@@ -278,6 +286,7 @@ private:
     std::uint64_t selection_revision_ = 0;
 #if defined(FB2K_ENABLE_TEST_PROBES)
     std::uint64_t test_focus_requests_ = 0;
+    std::uint64_t test_select_all_keyups_ = 0;
 #endif
     std::vector<item> items_;
     // Weak only: rows retain their root, so strong root->row links would cycle.
@@ -592,6 +601,63 @@ inline LRESULT CALLBACK audit_result_accessibility_proc(HWND hwnd, UINT message,
             NotifyWinEvent(EVENT_OBJECT_FOCUS, focused, OBJID_CLIENT, CHILDID_SELF);
         return 0;
     }
+    if (message == LVM_SETITEMSTATE && lp != 0 &&
+        (reinterpret_cast<const LVITEMW*>(lp)->stateMask & LVIS_SELECTED) != 0 &&
+        provider->available()) {
+        Microsoft::WRL::ComPtr<AuditResultList> keep(provider);
+        const LONG_PTR target = static_cast<LONG_PTR>(wp);
+        const bool batch = target == -1;
+        const bool single = target >= 0 && static_cast<size_t>(target) < provider->items().size();
+        if (batch || single) {
+            const auto generation = provider->generation();
+            const auto revision = provider->selection_revision();
+            const int before_count = ListView_GetSelectedCount(hwnd);
+            const UINT before = single ? ListView_GetItemState(hwnd, static_cast<int>(target), LVIS_SELECTED) : 0;
+            const LRESULT result = DefSubclassProc(hwnd, message, wp, lp);
+            if (!provider->available() || provider->generation() != generation) return result;
+            const int after_count = ListView_GetSelectedCount(hwnd);
+            const UINT after = single ? ListView_GetItemState(hwnd, static_cast<int>(target), LVIS_SELECTED) : 0;
+            // SDK SetSelectionImpl notifies only changed on-screen items.
+            // Publish a missing single-item notification, or one batch
+            // invalidation, from the actual native postimage.
+            if ((batch && before_count != after_count) ||
+                (single && before != after && provider->selection_revision() == revision)) {
+                NMLISTVIEW change = {};
+                change.hdr.hwndFrom = hwnd;
+                change.hdr.idFrom = static_cast<UINT_PTR>(GetDlgCtrlID(hwnd));
+                change.hdr.code = LVN_ITEMCHANGED;
+                change.iItem = batch ? -1 : static_cast<int>(target);
+                change.uChanged = LVIF_STATE;
+                change.uOldState = batch ? (after_count < before_count ? LVIS_SELECTED : 0) : before;
+                change.uNewState = batch ? (after_count > before_count ? LVIS_SELECTED : 0) : after;
+                SendMessageW(GetParent(hwnd), WM_NOTIFY, static_cast<WPARAM>(change.hdr.idFrom),
+                    reinterpret_cast<LPARAM>(&change));
+            }
+            return result;
+        }
+    }
+    if (message == WM_KEYDOWN && wp == 'A' && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+        Microsoft::WRL::ComPtr<AuditResultList> keep(provider);
+        // The pinned SDK emits LVN_KEYDOWN and then runs its own Ctrl+A.
+        // Route once to the production handler; never let SDK fallback resume
+        // bulk selection after our synchronous callback fence rejected it.
+        NMLVKEYDOWN key = {};
+        key.hdr.hwndFrom = hwnd;
+        key.hdr.idFrom = static_cast<UINT_PTR>(GetDlgCtrlID(hwnd));
+        key.hdr.code = LVN_KEYDOWN;
+        key.wVKey = static_cast<WORD>(wp);
+        SendMessageW(GetParent(hwnd), WM_NOTIFY, static_cast<WPARAM>(key.hdr.idFrom),
+            reinterpret_cast<LPARAM>(&key));
+        return 0;
+    }
+#if defined(FB2K_ENABLE_TEST_PROBES)
+    if (message == WM_KEYUP && wp == 'A') {
+        Microsoft::WRL::ComPtr<AuditResultList> keep(provider);
+        const LRESULT result = DefSubclassProc(hwnd, message, wp, lp);
+        if (provider->available()) provider->note_test_select_all_keyup();
+        return result;
+    }
+#endif
     if (message == WM_GETOBJECT && static_cast<LONG>(lp) == UiaRootObjectId)
         return UiaReturnRawElementProvider(hwnd, wp, lp, provider);
     if (message == WM_NCDESTROY) {

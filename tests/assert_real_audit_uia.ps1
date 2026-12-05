@@ -845,7 +845,7 @@ Assert-AuditUiaSelection $window $reopenedRows[0] 'track-01.mp3'
 Assert-AuditUiaStale $closedRow $closedPattern
 Write-Host 'PRODUCTION_AUDIT_UIA_TEARDOWN_REOPEN_LIFETIME=PASS'
 . ./tests/assert_real_audit_scroll.ps1
-Assert-AuditUiaScrolling $window $uiList $fixture $InvokeManyProbe $InvokeSelectionProbe
+Assert-AuditUiaScrolling $window $uiList $fixture $InvokeManyProbe $InvokeSelectionProbe $FoobarPid
 if((Get-FileHash -LiteralPath $second -Algorithm SHA256).Hash -ne $before){throw 'Two-row UIA audit modified second MP3'}
 if((Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash -ne $before){
   throw 'Real Audit UIA test modified synthetic MP3'

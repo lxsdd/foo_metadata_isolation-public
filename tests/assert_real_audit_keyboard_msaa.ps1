@@ -155,6 +155,24 @@ public static class MetadataIsolationAuditKeyboard {
       KeybdEvent(0x11,0,2,IntPtr.Zero);
     }
   }
+  public static void SelectAll48(IntPtr audit,IntPtr list,uint expectedPid) {
+    RequireFoobar(audit,expectedPid);
+    RequireFoobar(list,expectedPid);
+    if(Send(list,LVM_GETITEMCOUNT,IntPtr.Zero,IntPtr.Zero).ToInt64()!=48 ||
+       GetForegroundWindow()!=audit || FocusedControl(audit)!=list)
+      throw new InvalidOperationException("Real Ctrl+A requires the focused 48-file synthetic Audit");
+    try {
+      KeybdEvent(0x11,0,0,IntPtr.Zero);
+      Thread.Sleep(40);
+      if(GetForegroundWindow()!=audit || FocusedControl(audit)!=list)
+        throw new InvalidOperationException("Audit lost native input before Ctrl+A");
+      KeybdEvent(0x41,0,0,IntPtr.Zero);
+      Thread.Sleep(40);
+    } finally {
+      KeybdEvent(0x41,0,2,IntPtr.Zero);
+      KeybdEvent(0x11,0,2,IntPtr.Zero);
+    }
+  }
   public static void FocusAndSelectOne(IntPtr audit,IntPtr list,uint expectedPid) {
     RequireFoobar(audit,expectedPid);
     RequireFoobar(list,expectedPid);
