@@ -1,3 +1,93 @@
+function Assert-AuditUiaSelectionSnapshot {
+  param([IntPtr]$Dialog, $List, $Rows, [int]$FoobarPid)
+  $listHwnd=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
+  $detail=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1212)
+  $selection=$List.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+  $first=$Rows[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $other=$Rows[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $identities=@($Rows | ForEach-Object {$_.GetRuntimeId() -join ','})
+  $dispatches=[MetadataIsolationWindowLocator]::SendMessage(
+    $Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+  if($dispatches -lt 0 -or $dispatches -ge 0x10000){
+    throw 'Original selection snapshot editor counter unavailable'
+  }
+  # The same real root must expose exactly empty, one-row and two-row arrays,
+  # preserving the original native physical identities in display order.
+  foreach($count in @(0,1,2)){
+    $first.Select()
+    if($count -eq 0){$first.RemoveFromSelection()}
+    elseif($count -eq 2){$other.AddToSelection()}
+    $actual=@($selection.Current.GetSelection())
+    $native=[MetadataIsolationWindowLocator]::SendMessage(
+      $Dialog,0x8000+0x68,[IntPtr]::new(5),[IntPtr]::Zero).ToInt64()
+    if($native -ne $count -or $actual.Count -ne $count){
+      throw 'Original COM/UIA selection snapshot cardinality differs from native selection'
+    }
+    for($i=0;$i -lt $count;$i++){
+      if(($actual[$i].GetRuntimeId() -join ',') -cne $identities[$i]){
+        throw 'Original selection snapshot returned a different physical row'
+      }
+    }
+  }
+  Write-Host 'PRODUCTION_AUDIT_UIA_SELECTION_SNAPSHOT_EMPTY_SINGLE_MULTI=PASS'
+
+  foreach($corruptIndex in @(0,1)){
+    $first.Select()
+    $other.AddToSelection()
+    $text=[MetadataIsolationWindowLocator]::ReadEditText($detail)
+    $focus=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
+    try {
+      if([MetadataIsolationWindowLocator]::SendMessage(
+          $Dialog,0x8000+0x68,[IntPtr]::new(3),[IntPtr]::new($corruptIndex)).ToInt64() -ne 1){
+        throw 'Original snapshot fixture could not replace native row identity'
+      }
+      # Actual production COM must return ELEMENTNOTAVAILABLE and a null
+      # SAFEARRAY. The managed boundary may map rejection to an empty default,
+      # but it must never disclose a partial or mismatched physical selection.
+      if([MetadataIsolationWindowLocator]::SendMessage(
+          $Dialog,0x8000+0x68,[IntPtr]::new(5),[IntPtr]::Zero).ToInt64() -ne 0x10001){
+        throw 'Production COM exposed an incomplete or mismatched selection snapshot'
+      }
+      $rejected=$false
+      try {
+        $invalid=@($selection.Current.GetSelection())
+        $rejected=$invalid.Count -eq 0
+      } catch {
+        $errorValue=$_.Exception
+        while($null -ne $errorValue){
+          if($errorValue -is [System.Windows.Automation.ElementNotAvailableException] -or
+             $errorValue.HResult -eq -2147220991){$rejected=$true;break}
+          $errorValue=$errorValue.InnerException
+        }
+        if(-not $rejected){throw}
+      }
+      if(-not $rejected){throw 'Managed UIA exposed an invalid physical selection snapshot'}
+      if([MetadataIsolationWindowLocator]::SendMessage(
+          $listHwnd,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 2 -or
+         [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $text -or
+         [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $focus -or
+         [MetadataIsolationWindowLocator]::SendMessage(
+           $Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne $dispatches -or
+         [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+        throw 'Read-only rejected snapshot changed selection, details, focus or editor dispatch'
+      }
+    } finally {
+      if([MetadataIsolationWindowLocator]::SendMessage(
+          $Dialog,0x8000+0x68,[IntPtr]::new(4),[IntPtr]::new($corruptIndex)).ToInt64() -ne 1){
+        throw 'Original snapshot fixture could not restore native row identity'
+      }
+    }
+    $recovered=@($selection.Current.GetSelection())
+    if($recovered.Count -ne 2 -or
+       ($recovered[0].GetRuntimeId() -join ',') -cne $identities[0] -or
+       ($recovered[1].GetRuntimeId() -join ',') -cne $identities[1]){
+      throw 'Restored native selection did not recover its exact physical identities'
+    }
+  }
+  Write-Host 'PRODUCTION_AUDIT_UIA_SELECTION_SNAPSHOT_INVALID_ROW_ATOMIC_RECOVERY=PASS'
+  $first.Select()
+}
+
 # Dot-sourced by the original real-host Audit test after its independent
 # native EDIT/MSAA oracles have been loaded. Never mock UIA or application rows.
 function Assert-AuditUiaHitTesting {

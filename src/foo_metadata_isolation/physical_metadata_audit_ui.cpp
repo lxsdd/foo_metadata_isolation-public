@@ -1732,11 +1732,31 @@ public:
                 if (GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, 8) != 4 ||
                     wcscmp(actions, L"true") != 0 ||
                     GetEnvironmentVariableW(L"RUNNER_TEMP", runner_temp, 2) == 0 ||
-                    self->m_scan || self->m_rows.size() != 2 || w_param > 4)
+                    self->m_scan || self->m_rows.size() != 2 || w_param > 5)
                     return 0x10000;
                 if (w_param == 0) return self->m_test_physical_editor_dispatches;
                 if (w_param == 1) return static_cast<LRESULT>(self->m_test_physical_editor_targets);
                 if (w_param == 2) return static_cast<LRESULT>(self->m_test_physical_editor_virtual_targets);
+                if (w_param == 5) {
+                    // Query the actual production COM selection, including its
+                    // failure out-parameter contract; no test-side mock rows.
+                    if (!self->m_result_provider) return 0x10000;
+                    SAFEARRAY* selection = nullptr;
+                    const HRESULT hr = self->m_result_provider->GetSelection(&selection);
+                    if (FAILED(hr)) {
+                        if (selection) { SafeArrayDestroy(selection); return 0x10000; }
+                        return hr == UIA_E_ELEMENTNOTAVAILABLE ? 0x10001 : 0x10000;
+                    }
+                    LONG lower = 0, upper = -1;
+                    VARTYPE type = VT_EMPTY;
+                    const bool valid = selection && SafeArrayGetDim(selection) == 1 &&
+                        SUCCEEDED(SafeArrayGetVartype(selection, &type)) && type == VT_UNKNOWN &&
+                        SUCCEEDED(SafeArrayGetLBound(selection, 1, &lower)) &&
+                        SUCCEEDED(SafeArrayGetUBound(selection, 1, &upper));
+                    if (selection) SafeArrayDestroy(selection);
+                    const LONG count = upper - lower + 1;
+                    return valid && count >= 0 && count <= 2 ? count : 0x10000;
+                }
                 if (l_param < 0 || l_param > 1 || !self->m_result_provider ||
                     self->m_result_provider->items().size() != 2) return 0x10000;
                 LVITEMW item = {};

@@ -790,6 +790,7 @@ Assert-AuditUiaDisabledActions $window $uiList $pair
 Assert-AuditUiaHiddenActions $window $uiList $pair
 Assert-AuditUiaEligibilityReentry $window $uiList $pair
 Assert-AuditNativeInputEligibility $window $uiList $pair $FoobarPid
+Assert-AuditUiaSelectionSnapshot $window $uiList $pair $FoobarPid
 Assert-AuditUiaHitTesting $window $uiList $pair
 $firstPattern=$pair[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
 $otherPattern=$pair[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)

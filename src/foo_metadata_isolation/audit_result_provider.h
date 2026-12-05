@@ -73,6 +73,7 @@ public:
     }
     HRESULT row(int index, IRawElementProviderFragment** result);
     void selection_changed(const NMLISTVIEW& change) {
+        if ((change.uNewState ^ change.uOldState) & LVIS_SELECTED) ++selection_revision_;
         Microsoft::WRL::ComPtr<IRawElementProviderFragment> fragment;
         if (FAILED(row(change.iItem, &fragment)) || !fragment) return;
         Microsoft::WRL::ComPtr<IRawElementProviderSimple> provider;
@@ -245,6 +246,7 @@ private:
     HWND hwnd_;
     const std::uint64_t instance_;
     std::uint64_t generation_ = 0;
+    std::uint64_t selection_revision_ = 0;
 #if defined(FB2K_ENABLE_TEST_PROBES)
     std::uint64_t test_focus_requests_ = 0;
 #endif
@@ -268,7 +270,8 @@ public:
         LVITEMW native = {};
         native.mask = LVIF_PARAM;
         native.iItem = index_;
-        return ListView_GetItem(owner_->window(), &native) && native.lParam == model_;
+        return ListView_GetItem(owner_->window(), &native) && native.lParam == model_ &&
+            owner_->available() && owner_->generation() == generation_;
     }
     IFACEMETHODIMP get_ProviderOptions(ProviderOptions* result) override {
         return owner_->get_ProviderOptions(result);
@@ -464,6 +467,8 @@ inline HRESULT AuditResultList::row(int index, IRawElementProviderFragment** res
     if (index < 0 || static_cast<size_t>(index) >= items_.size()) return S_OK;
     auto value = Microsoft::WRL::Make<AuditResultRow>(this, index);
     if (!value) return E_OUTOFMEMORY;
+    // Never publish a cached physical identity for a mismatched native row.
+    if (!value->available()) return UIA_E_ELEMENTNOTAVAILABLE;
     return value.CopyTo(result);
 }
 
@@ -471,17 +476,49 @@ inline HRESULT AuditResultList::GetSelection(SAFEARRAY** result) {
     if (!result) return E_POINTER;
     *result = nullptr;
     if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
-    SAFEARRAY* array = SafeArrayCreateVector(VT_UNKNOWN, 0, ListView_GetSelectedCount(hwnd_));
+    const auto generation = generation_;
+    const auto selection_revision = selection_revision_;
+    const HWND list = hwnd_;
+    const int expected = ListView_GetSelectedCount(list);
+    const auto current = [&] {
+        return available() && hwnd_ == list && generation_ == generation &&
+            selection_revision_ == selection_revision;
+    };
+    if (!current()) return UIA_E_ELEMENTNOTAVAILABLE;
+    SAFEARRAY* array = SafeArrayCreateVector(VT_UNKNOWN, 0, expected);
     if (!array) return E_OUTOFMEMORY;
+    const auto reject = [&](HRESULT hr) {
+        SafeArrayDestroy(array);
+        return hr;
+    };
+    std::vector<Microsoft::WRL::ComPtr<ISelectionItemProvider>> selected;
     int index = -1;
     LONG position = 0;
-    while ((index = ListView_GetNextItem(hwnd_, index, LVNI_SELECTED)) >= 0) {
+    while ((index = ListView_GetNextItem(list, index, LVNI_SELECTED)) >= 0) {
+        if (!current() || position >= expected)
+            return reject(UIA_E_ELEMENTNOTAVAILABLE);
         Microsoft::WRL::ComPtr<IRawElementProviderFragment> value;
         HRESULT hr = row(index, &value);
-        if (SUCCEEDED(hr) && value) hr = SafeArrayPutElement(array, &position, value.Get());
-        else if (SUCCEEDED(hr)) hr = UIA_E_ELEMENTNOTAVAILABLE;
-        if (FAILED(hr)) { SafeArrayDestroy(array); return hr; }
+        if (FAILED(hr)) return reject(hr);
+        if (!value || !current()) return reject(UIA_E_ELEMENTNOTAVAILABLE);
+        Microsoft::WRL::ComPtr<ISelectionItemProvider> item;
+        hr = value.As(&item);
+        if (FAILED(hr)) return reject(hr);
+        hr = SafeArrayPutElement(array, &position, value.Get());
+        if (FAILED(hr)) return reject(hr);
+        selected.push_back(item);
         ++position;
+    }
+    // Return a complete snapshot or no array. Never publish null slots, a
+    // partial physical selection, or rows replaced by a synchronous callback.
+    if (!current() || position != expected ||
+        ListView_GetSelectedCount(list) != expected || !current())
+        return reject(UIA_E_ELEMENTNOTAVAILABLE);
+    for (const auto& item : selected) {
+        BOOL is_selected = FALSE;
+        const HRESULT hr = item->get_IsSelected(&is_selected);
+        if (FAILED(hr)) return reject(hr);
+        if (!is_selected || !current()) return reject(UIA_E_ELEMENTNOTAVAILABLE);
     }
     *result = array;
     return S_OK;
