@@ -108,10 +108,12 @@ public:
         } else if (property == UIA_IsControlElementPropertyId ||
                    property == UIA_IsContentElementPropertyId ||
                    property == UIA_IsKeyboardFocusablePropertyId ||
-                   property == UIA_IsEnabledPropertyId) {
+                   property == UIA_IsEnabledPropertyId ||
+                   property == UIA_HasKeyboardFocusPropertyId) {
             result->vt = VT_BOOL;
-            result->boolVal = (property != UIA_IsEnabledPropertyId || enabled())
-                ? VARIANT_TRUE : VARIANT_FALSE;
+            const bool value = property == UIA_HasKeyboardFocusPropertyId
+                ? ::GetFocus() == hwnd_ : property != UIA_IsEnabledPropertyId || enabled();
+            result->boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
         }
         return S_OK;
     }
@@ -462,15 +464,28 @@ inline LRESULT CALLBACK audit_result_accessibility_proc(HWND hwnd, UINT message,
         // UIA's HWND proxy can focus the native control before/without calling
         // the fragment's SetFocus. Keep hidden/disabled results out of the
         // keyboard path without replacing normal visible HWND focus routing.
-        if (::GetFocus() != hwnd) return 0;
-        HWND previous = reinterpret_cast<HWND>(wp);
-        if (previous == hwnd || (previous &&
-            (!IsWindow(previous) || !IsWindowVisible(previous) ||
-             !IsWindowEnabled(previous) ||
-             GetWindowThreadProcessId(previous, nullptr) != GetCurrentThreadId())))
-            previous = nullptr;
-        ::SetFocus(previous);
-        if (::GetFocus() == hwnd) ::SetFocus(nullptr);
+        if (::GetFocus() == hwnd) {
+            HWND previous = reinterpret_cast<HWND>(wp);
+            if (previous == hwnd || (previous &&
+                (!IsWindow(previous) || !IsWindowVisible(previous) ||
+                 !IsWindowEnabled(previous) ||
+                 GetWindowThreadProcessId(previous, nullptr) != GetCurrentThreadId())))
+                previous = nullptr;
+            ::SetFocus(previous);
+            if (::GetFocus() == hwnd) ::SetFocus(nullptr);
+        }
+        // The HWND proxy may already have announced the rejected focus.
+        // Publish the real postimage so later visible focus requests are not
+        // skipped merely because UIA retained that transient root identity.
+        VARIANT before = {}, after = {};
+        before.vt = after.vt = VT_BOOL;
+        before.boolVal = VARIANT_TRUE;
+        after.boolVal = VARIANT_FALSE;
+        UiaRaiseAutomationPropertyChangedEvent(
+            provider, UIA_HasKeyboardFocusPropertyId, before, after);
+        const HWND focused = ::GetFocus();
+        if (focused)
+            NotifyWinEvent(EVENT_OBJECT_FOCUS, focused, OBJID_CLIENT, CHILDID_SELF);
         return 0;
     }
     if (message == WM_GETOBJECT && static_cast<LONG>(lp) == UiaRootObjectId)

@@ -227,6 +227,7 @@ function Assert-AuditUiaHiddenActions {
         if([MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $nativeDetail){$changes+='detail'}
         if([MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog) -ne $editEnabled){$changes+='Properties eligibility'}
         if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $focus){$changes+='keyboard focus'}
+        if($List.Current.HasKeyboardFocus){$changes+='UIA root focus'}
         if([MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1)) -ne $focusedItem){$changes+='focused row'}
         if(([MetadataIsolationAuditKeyboard]::VerticalScrollState($listHwnd) -join ',') -cne $scrollState){$changes+='scroll'}
         if($changes.Count){
@@ -242,8 +243,12 @@ function Assert-AuditUiaHiddenActions {
        ($Rows[1].GetRuntimeId() -join ',') -cne $identities[1]){
       throw 'Native Audit show recovery lost the original UIA result identities'
     }
+    if($List.Current.HasKeyboardFocus){
+      throw 'Re-shown Audit root retained a transient hidden focus identity'
+    }
     $List.SetFocus()
-    if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $listHwnd){
+    if(-not $List.Current.HasKeyboardFocus -or
+       [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $listHwnd){
       throw "Re-shown Audit container focus did not reach the native list: actual=$([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)); list=$listHwnd; detail=$detail; visible=$([MetadataIsolationWindowLocator]::IsWindowVisible($listHwnd))"
     }
     $Rows[1].SetFocus()
