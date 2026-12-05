@@ -49,7 +49,9 @@ function Assert-AuditUiaRootVisibility {
       if($List.Current.IsOffscreen -ne $state.Offscreen -or
          ($state.Offscreen -and ($bounds.Width -gt 0 -or $bounds.Height -gt 0)) -or
          (-not $state.Offscreen -and ($bounds.Width -le 0 -or $bounds.Height -le 0))){
-        throw "Managed UIA root visibility/bounds disagree: $($state.Mode)"
+        throw ("Managed UIA root visibility/bounds disagree: mode=" + $state.Mode +
+          "; expected_offscreen=" + $state.Offscreen + "; actual_offscreen=" + $List.Current.IsOffscreen +
+          "; width=" + $bounds.Width + "; height=" + $bounds.Height)
       }
       foreach($row in $Rows){
         $rect=$row.Current.BoundingRectangle

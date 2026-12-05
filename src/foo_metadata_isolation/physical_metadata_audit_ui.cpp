@@ -1742,16 +1742,31 @@ public:
                     // than the managed HWND proxy's fallback visibility.
                     if (!self->m_result_provider) return 0x10000;
                     UiaRect bounds = {};
-                    VARIANT offscreen = {};
+                    VARIANT offscreen = {}, rectangle = {};
                     const HRESULT geometry = self->m_result_provider->get_BoundingRectangle(&bounds);
                     const HRESULT property = self->m_result_provider->GetPropertyValue(
                         UIA_IsOffscreenPropertyId, &offscreen);
-                    const bool valid = SUCCEEDED(geometry) && SUCCEEDED(property) &&
-                        offscreen.vt == VT_BOOL &&
+                    const HRESULT rect_property = self->m_result_provider->GetPropertyValue(
+                        UIA_BoundingRectanglePropertyId, &rectangle);
+                    LONG lower = -1, upper = -1;
+                    bool valid = SUCCEEDED(geometry) && SUCCEEDED(property) &&
+                        offscreen.vt == VT_BOOL && SUCCEEDED(rect_property) &&
+                        rectangle.vt == (VT_ARRAY | VT_R8) && rectangle.parray &&
+                        SafeArrayGetDim(rectangle.parray) == 1 &&
+                        SUCCEEDED(SafeArrayGetLBound(rectangle.parray, 1, &lower)) &&
+                        SUCCEEDED(SafeArrayGetUBound(rectangle.parray, 1, &upper)) &&
+                        lower == 0 && upper == 3 &&
                         ((bounds.width > 0 && bounds.height > 0) ||
                          (bounds.width == 0 && bounds.height == 0));
+                    const double expected[] = {bounds.left, bounds.top, bounds.width, bounds.height};
+                    for (LONG index = 0; valid && index < 4; ++index) {
+                        double value = 0;
+                        valid = SUCCEEDED(SafeArrayGetElement(rectangle.parray, &index, &value)) &&
+                            value == expected[index];
+                    }
                     const LRESULT state = (offscreen.boolVal == VARIANT_TRUE ? 1 : 0) |
                         (bounds.width == 0 && bounds.height == 0 ? 2 : 0);
+                    VariantClear(&rectangle);
                     VariantClear(&offscreen);
                     return valid ? state : 0x10000;
                 }

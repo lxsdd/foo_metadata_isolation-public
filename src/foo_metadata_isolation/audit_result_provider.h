@@ -119,6 +119,21 @@ public:
             result->vt = VT_BSTR;
             result->bstrVal = SysAllocString(L"Physical metadata audit results");
             if (!result->bstrVal) return E_OUTOFMEMORY;
+        } else if (property == UIA_BoundingRectanglePropertyId) {
+            // The HWND host can otherwise supply its retained native rectangle
+            // instead of the fragment's hidden/minimized geometry.
+            UiaRect bounds = {};
+            const HRESULT hr = get_BoundingRectangle(&bounds);
+            if (FAILED(hr)) return hr;
+            SAFEARRAY* array = SafeArrayCreateVector(VT_R8, 0, 4);
+            if (!array) return E_OUTOFMEMORY;
+            double values[] = {bounds.left, bounds.top, bounds.width, bounds.height};
+            for (LONG index = 0; index < 4; ++index) {
+                const HRESULT put = SafeArrayPutElement(array, &index, &values[index]);
+                if (FAILED(put)) { SafeArrayDestroy(array); return put; }
+            }
+            result->vt = VT_ARRAY | VT_R8;
+            result->parray = array;
         } else if (property == UIA_IsOffscreenPropertyId) {
             UiaRect bounds = {};
             const HRESULT hr = get_BoundingRectangle(&bounds);
