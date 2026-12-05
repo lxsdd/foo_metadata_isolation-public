@@ -84,7 +84,7 @@ public:
     IFACEMETHODIMP get_ProviderOptions(ProviderOptions* result) override {
         if (!result) return E_POINTER;
         *result = static_cast<ProviderOptions>(ProviderOptions_ServerSideProvider |
-            ProviderOptions_UseComThreading | ProviderOptions_ProviderOwnsSetFocus);
+            ProviderOptions_UseComThreading);
         return S_OK;
     }
     IFACEMETHODIMP GetPatternProvider(PATTERNID pattern, IUnknown** result) override {
@@ -460,8 +460,9 @@ inline LRESULT CALLBACK audit_result_accessibility_proc(HWND hwnd, UINT message,
     auto* provider = reinterpret_cast<AuditResultList*>(context);
     if (message == WM_SETFOCUS && FAILED(provider->action_status())) {
         // UIA's HWND proxy can focus the native control before/without calling
-        // the fragment's SetFocus, even with ProviderOwnsSetFocus advertised.
-        // Keep a hidden/disabled result list out of the native keyboard path.
+        // the fragment's SetFocus. Keep hidden/disabled results out of the
+        // keyboard path without replacing normal visible HWND focus routing.
+        if (::GetFocus() != hwnd) return 0;
         HWND previous = reinterpret_cast<HWND>(wp);
         if (previous == hwnd || (previous &&
             (!IsWindow(previous) || !IsWindowVisible(previous) ||

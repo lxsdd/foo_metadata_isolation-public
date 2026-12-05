@@ -244,7 +244,7 @@ function Assert-AuditUiaHiddenActions {
     }
     $List.SetFocus()
     if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $listHwnd){
-      throw 'Re-shown Audit container focus did not reach the native list'
+      throw "Re-shown Audit container focus did not reach the native list: actual=$([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)); list=$listHwnd; detail=$detail; visible=$([MetadataIsolationWindowLocator]::IsWindowVisible($listHwnd))"
     }
     $Rows[1].SetFocus()
     if(-not $Rows[1].Current.HasKeyboardFocus){throw 'Re-shown Audit row focus failed'}
