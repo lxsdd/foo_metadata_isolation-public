@@ -115,6 +115,7 @@ constexpr UINT WM_AUDIT_DONE = WM_APP + 0x63;
 constexpr UINT WM_AUDIT_TEST_LIBRARY_FAILURE = WM_APP + 0x64;
 constexpr UINT WM_AUDIT_TEST_ACTION_REENTRY = WM_APP + 0x65;
 constexpr UINT WM_AUDIT_TEST_HIT_TEST = WM_APP + 0x66;
+constexpr UINT WM_AUDIT_TEST_PROVIDER_ACTION = WM_APP + 0x67;
 #endif
 
 constexpr int k_filter_problems = 0;
@@ -1699,6 +1700,51 @@ public:
                 SafeArrayDestroy(identity);
                 if (FAILED(hr)) return hr;
                 return index >= 0 ? static_cast<LRESULT>(index) + 1 : E_UNEXPECTED;
+            };
+            SetWindowLongPtrW(window, DWLP_MSGRESULT, probe());
+            return TRUE;
+        }
+        case WM_AUDIT_TEST_PROVIDER_ACTION: {
+            // Call the actual live COM provider without UIA's outer HWND
+            // activation routing, so native no-effect checks can isolate it.
+            const auto probe = [&]() -> LRESULT {
+                wchar_t actions[8] = {}, runner_temp[2] = {};
+                if (GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, 8) != 4 ||
+                    wcscmp(actions, L"true") != 0 ||
+                    GetEnvironmentVariableW(L"RUNNER_TEMP", runner_temp, 2) == 0 ||
+                    self->m_scan || self->m_rows.size() != 2 ||
+                    !self->m_result_provider || w_param > 5 || l_param < 0 || l_param > 1)
+                    return 4;
+                auto provider = self->m_result_provider;
+                HRESULT hr = E_UNEXPECTED;
+                if (w_param == 0) hr = provider->SetFocus();
+                else {
+                    Microsoft::WRL::ComPtr<IRawElementProviderFragment> row;
+                    hr = provider->row(static_cast<int>(l_param), &row);
+                    if (SUCCEEDED(hr) && !row) hr = UIA_E_ELEMENTNOTAVAILABLE;
+                    if (SUCCEEDED(hr)) {
+                        if (w_param == 4) hr = row->SetFocus();
+                        else if (w_param == 5) {
+                            Microsoft::WRL::ComPtr<IScrollItemProvider> scroll;
+                            hr = row.As(&scroll);
+                            if (SUCCEEDED(hr)) hr = scroll->ScrollIntoView();
+                        } else {
+                            Microsoft::WRL::ComPtr<ISelectionItemProvider> selection;
+                            hr = row.As(&selection);
+                            if (SUCCEEDED(hr)) {
+                                if (w_param == 1) hr = selection->Select();
+                                else if (w_param == 2) hr = selection->AddToSelection();
+                                else hr = selection->RemoveFromSelection();
+                            }
+                        }
+                    }
+                }
+                // Positive wire values are invariant across Win32/x64.
+                if (hr == S_OK) return 0;
+                if (hr == UIA_E_INVALIDOPERATION) return 1;
+                if (hr == UIA_E_ELEMENTNOTENABLED) return 2;
+                if (hr == UIA_E_ELEMENTNOTAVAILABLE) return 3;
+                return 4;
             };
             SetWindowLongPtrW(window, DWLP_MSGRESULT, probe());
             return TRUE;

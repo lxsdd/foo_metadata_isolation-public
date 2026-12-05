@@ -252,6 +252,27 @@ function Assert-AuditUiaHiddenActions {
       $focusedItem=[MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1))
       $scrollState=[MetadataIsolationAuditKeyboard]::VerticalScrollState($listHwnd) -join ','
       $editEnabled=[MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog)
+      # Direct COM calls on the actual live production providers must
+      # preserve every native field, including external owner keyboard focus.
+      foreach($direct in @(
+          @{Action=0;Row=0},@{Action=1;Row=1},@{Action=2;Row=1},
+          @{Action=3;Row=0},@{Action=4;Row=1},@{Action=5;Row=1})){
+        if([MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x67,
+            [IntPtr]::new($direct.Action),[IntPtr]::new($direct.Row)).ToInt64() -ne 1){
+          throw 'Hidden original COM provider action did not return UIA_E_INVALIDOPERATION'
+        }
+        if([MetadataIsolationWindowLocator]::IsWindowVisible($hiddenWindow) -or
+           -not $first.Current.IsSelected -or $other.Current.IsSelected -or
+           [MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1 -or
+           [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $nativeDetail -or
+           [MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog) -ne $editEnabled -or
+           [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $focus -or
+           $List.Current.HasKeyboardFocus -or
+           [MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1)) -ne $focusedItem -or
+           ([MetadataIsolationAuditKeyboard]::VerticalScrollState($listHwnd) -join ',') -cne $scrollState){
+          throw 'Rejected hidden production COM action changed a native postimage'
+        }
+      }
       $containerFocus={ $List.SetFocus() }
       foreach($action in @(
           { $other.Select() }, { $other.AddToSelection() }, { $first.RemoveFromSelection() },
@@ -263,7 +284,16 @@ function Assert-AuditUiaHiddenActions {
         if([MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1){$changes+='selected count'}
         if([MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $nativeDetail){$changes+='detail'}
         if([MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog) -ne $editEnabled){$changes+='Properties eligibility'}
-        if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $focus){$changes+='keyboard focus'}
+        $actualFocus=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
+        if($hiddenWindow -eq $Dialog){
+          # The external UIA HWND router may clear its foreground focus before
+          # COM dispatch. It must never give focus to this hidden dialog/tree.
+          # The direct COM matrix above separately enforces exact focus no-op.
+          if($actualFocus -eq $Dialog -or
+             [MetadataIsolationWindowLocator]::IsChild($Dialog,$actualFocus)){
+            $changes+='hidden keyboard focus'
+          }
+        } elseif($actualFocus -ne $focus){$changes+='keyboard focus'}
         if($List.Current.HasKeyboardFocus){$changes+='UIA root focus'}
         if([MetadataIsolationWindowLocator]::SendMessage($listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1)) -ne $focusedItem){$changes+='focused row'}
         if(([MetadataIsolationAuditKeyboard]::VerticalScrollState($listHwnd) -join ',') -cne $scrollState){$changes+='scroll'}
