@@ -114,14 +114,32 @@ function Assert-AuditClipboardSnapshot {
       }
       $text=[MetadataIsolationWindowLocator]::ReadEditText($detail)
       $focus=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
+      $foreground=[MetadataIsolationWindowLocator]::GetForegroundWindow()
+      $focusedItem=[MetadataIsolationWindowLocator]::SendMessage(
+        $listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1))
       & $rejectCopy
       $afterText=[MetadataIsolationWindowLocator]::ReadEditText($detail)
       $focusChanged=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $focus
+      $focusInvalid=$focusChanged
+      if($state.Mode -eq 'minimize'){
+        # Windows can finish transferring global focus after ShowWindow.
+        # Reject any restored/activated Audit input, while independently
+        # requiring exact native row focus, selection and clipboard no-op.
+        $focusInvalid=-not [MetadataIsolationWindowLocator]::IsIconic($Dialog) -or
+          $List.Current.HasKeyboardFocus -or $Rows[0].Current.HasKeyboardFocus -or
+          $Rows[1].Current.HasKeyboardFocus -or
+          ([MetadataIsolationWindowLocator]::GetForegroundWindow() -eq $Dialog -and $foreground -ne $Dialog)
+      }
+      $itemChanged=[MetadataIsolationWindowLocator]::SendMessage(
+        $listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1)) -ne $focusedItem
+      $selectionChanged=[MetadataIsolationWindowLocator]::SendMessage(
+        $listHwnd,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 2
       $detailChanged=$afterText -cne $text
-      if($focusChanged -or $detailChanged){
+      if($focusInvalid -or $itemChanged -or $selectionChanged -or $detailChanged){
         throw ("Ineligible copy postimage: mode=" + $state.Mode +
           "; dialog_scope=" + ($state.Window -eq $Dialog) +
-          "; focus_changed=" + $focusChanged + "; detail_changed=" + $detailChanged)
+          "; focus_invalid=" + $focusInvalid + "; item_changed=" + $itemChanged +
+          "; selection_changed=" + $selectionChanged + "; detail_changed=" + $detailChanged)
       }
     } finally {
       if($state.Mode -eq 'hide'){[void][MetadataIsolationWindowLocator]::ShowWindow($state.Window,8)}
