@@ -802,6 +802,7 @@ Assert-AuditNativeInputEligibility $window $uiList $pair $FoobarPid
 Assert-AuditUiaSelectionSnapshot $window $uiList $pair $FoobarPid
 Assert-AuditUiaRootVisibility $window $uiList $pair $FoobarPid
 Assert-AuditPhysicalSelectionIdentity $window $uiList $pair $FoobarPid
+Assert-AuditClipboardSnapshot $window $uiList $pair $FoobarPid
 Assert-AuditUiaHitTesting $window $uiList $pair
 $firstPattern=$pair[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
 $otherPattern=$pair[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)

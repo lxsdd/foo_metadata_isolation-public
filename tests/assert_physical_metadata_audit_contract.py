@@ -80,7 +80,10 @@ assert "candidate_paths.emplace" in UI
 assert '"Problems"' in UI
 assert "LVS_EX_HEADERDRAGDROP" in UI
 assert "ListView_SetColumnOrderArray" in UI
-assert "ListView_GetSelectedCount(m_list) == 0" in UI
+# The clipboard exporter may cache native cardinality for its atomic snapshot.
+assert ("ListView_GetSelectedCount(m_list) == 0" in UI or (
+    "const int expected = ListView_GetSelectedCount(m_list);" in UI
+    and "if (expected <= 0) return;" in UI))
 assert "cfg_string g_cfg_audit_columns" in UI
 assert "WM_DPICHANGED" in UI
 assert "m_dark.AddDialogWithControls" in UI

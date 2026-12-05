@@ -1,3 +1,137 @@
+function Assert-AuditClipboardSnapshot {
+  param([IntPtr]$Dialog, $List, $Rows, [int]$FoobarPid)
+  $listHwnd=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
+  $detail=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1212)
+  $first=$Rows[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $other=$Rows[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $identities=@($Rows | ForEach-Object {$_.GetRuntimeId() -join ','})
+  $selection=$List.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+  $dispatches=[MetadataIsolationWindowLocator]::SendMessage(
+    $Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+  if($dispatches -lt 0 -or $dispatches -ge 0x10000){
+    throw 'Original clipboard fixture editor counter unavailable'
+  }
+  $report=$null
+  foreach($count in @(1,2)){
+    $first.Select()
+    if($count -eq 2){$other.AddToSelection()}
+    $before=[MetadataIsolationWindowLocator]::ReadEditText($detail)
+    $sequence=[MetadataIsolationAuditKeyboard]::ClipboardSequence()
+    [MetadataIsolationAuditKeyboard]::FocusAndCopyPair($Dialog,$listHwnd,[uint32]$FoobarPid)
+    $copied=$false
+    for($attempt=0;$attempt -lt 40;$attempt++){
+      if([MetadataIsolationAuditKeyboard]::ClipboardSequence() -ne $sequence){$copied=$true;break}
+      Start-Sleep -Milliseconds 50
+    }
+    if(-not $copied){throw 'Real native Ctrl+C did not publish an Audit report'}
+    $report=[MetadataIsolationAuditKeyboard]::ClipboardText()
+    $lines=$report.Split([string[]]@("`r`n"),[StringSplitOptions]::None)
+    if($lines.Count -ne $count+2 -or $lines[-1] -cne '' -or
+       $lines[0].Split("`t").Count -ne 15 -or -not $lines[0].StartsWith("Status`tFile`tFolder`t")){
+      throw 'Native clipboard Audit report is incomplete or has a different column structure'
+    }
+    for($index=0;$index -lt $count;$index++){
+      $cells=$lines[$index+1].Split("`t")
+      $leaf=[regex]::Match($Rows[$index].Current.Name,'track-0[12]\.mp3').Value
+      if($cells.Count -ne 15 -or $cells[0] -cne 'INCOMPLETE' -or
+         [string]::IsNullOrEmpty($leaf) -or $cells[1] -cne $leaf){
+        throw 'Native clipboard report contains a missing, duplicate or wrong physical row'
+      }
+    }
+    $selected=@($selection.Current.GetSelection())
+    if($selected.Count -ne $count){throw 'Real Ctrl+C changed native/UIA selection cardinality'}
+    for($index=0;$index -lt $count;$index++){
+      if(($selected[$index].GetRuntimeId() -join ',') -cne $identities[$index]){
+        throw 'Real Ctrl+C changed the selected physical identities'
+      }
+    }
+    if([MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $before -or
+       [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $listHwnd){
+      throw 'Native Ctrl+C changed Audit detail or native list focus'
+    }
+  }
+  Write-Host 'PRODUCTION_AUDIT_CLIPBOARD_REAL_CTRL_C_SINGLE_MULTI=PASS'
+  $sequence=[MetadataIsolationAuditKeyboard]::ClipboardSequence()
+  $rejectCopy={
+    # Directly invoke the same production handler to isolate its own guards
+    # from native shortcut routing; clipboard bytes/sequence are independent.
+    if([MetadataIsolationWindowLocator]::SendMessage(
+        $Dialog,0x8000+0x68,[IntPtr]::new(8),[IntPtr]::Zero).ToInt64() -ne 1){
+      throw 'Original production copy-handler probe unavailable'
+    }
+    if([MetadataIsolationAuditKeyboard]::ClipboardSequence() -ne $sequence -or
+       [MetadataIsolationAuditKeyboard]::ClipboardText() -cne $report){
+      throw 'Rejected Audit export cleared or replaced the original complete clipboard report'
+    }
+  }
+  $first.RemoveFromSelection()
+  $other.RemoveFromSelection()
+  & $rejectCopy
+  $first.Select()
+  $other.AddToSelection()
+  foreach($mode in @(3,7)){
+    foreach($index in 0..1){
+      try {
+        if([MetadataIsolationWindowLocator]::SendMessage(
+            $Dialog,0x8000+0x68,[IntPtr]::new($mode),[IntPtr]::new($index)).ToInt64() -ne 1){
+          throw 'Native clipboard model-key fixture unavailable'
+        }
+        & $rejectCopy
+        if([MetadataIsolationWindowLocator]::SendMessage(
+            $listHwnd,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 2){
+          throw 'Rejected Audit export changed the actual native selection'
+        }
+      } finally {
+        if([MetadataIsolationWindowLocator]::SendMessage(
+            $Dialog,0x8000+0x68,[IntPtr]::new(4),[IntPtr]::new($index)).ToInt64() -ne 1){
+          throw 'Native clipboard model-key fixture could not be restored'
+        }
+      }
+      $recovered=@($selection.Current.GetSelection())
+      if($recovered.Count -ne 2 -or
+         ($recovered[0].GetRuntimeId() -join ',') -cne $identities[0] -or
+         ($recovered[1].GetRuntimeId() -join ',') -cne $identities[1]){
+        throw 'Rejected copy lost the original physical result identities'
+      }
+    }
+  }
+  Write-Host 'PRODUCTION_AUDIT_CLIPBOARD_INVALID_SELECTION_PRESERVED=PASS'
+  foreach($state in @(
+      @{Window=$listHwnd;Mode='hide'},@{Window=$Dialog;Mode='hide'},
+      @{Window=$listHwnd;Mode='disable'},@{Window=$Dialog;Mode='disable'},
+      @{Window=$Dialog;Mode='minimize'})){
+    try {
+      if($state.Mode -eq 'hide'){[void][MetadataIsolationWindowLocator]::ShowWindow($state.Window,0)}
+      elseif($state.Mode -eq 'minimize'){[void][MetadataIsolationWindowLocator]::ShowWindow($Dialog,6)}
+      else {[void][MetadataIsolationWindowLocator]::EnableWindow($state.Window,$false)}
+      if(($state.Mode -eq 'hide' -and [MetadataIsolationWindowLocator]::IsWindowVisible($listHwnd)) -or
+         ($state.Mode -eq 'disable' -and [MetadataIsolationWindowLocator]::IsWindowEnabled($state.Window)) -or
+         ($state.Mode -eq 'minimize' -and -not [MetadataIsolationWindowLocator]::IsIconic($Dialog))){
+        throw 'Native clipboard eligibility fixture did not enter its required state'
+      }
+      $focus=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
+      $text=[MetadataIsolationWindowLocator]::ReadEditText($detail)
+      & $rejectCopy
+      if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $focus -or
+         [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $text){
+        throw 'Ineligible clipboard export changed original native focus/detail'
+      }
+    } finally {
+      if($state.Mode -eq 'hide'){[void][MetadataIsolationWindowLocator]::ShowWindow($state.Window,8)}
+      elseif($state.Mode -eq 'minimize'){[void][MetadataIsolationWindowLocator]::ShowWindow($Dialog,9)}
+      else {[void][MetadataIsolationWindowLocator]::EnableWindow($state.Window,$true)}
+    }
+  }
+  if([MetadataIsolationWindowLocator]::SendMessage(
+       $Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne $dispatches -or
+     [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+    throw 'Read-only clipboard export dispatched a physical editor'
+  }
+  Write-Host 'PRODUCTION_AUDIT_CLIPBOARD_INELIGIBLE_NO_EFFECT=PASS'
+  $first.Select()
+  $Rows[0].SetFocus()
+}
+
 function Assert-AuditPhysicalSelectionIdentity {
   param([IntPtr]$Dialog, $List, $Rows, [int]$FoobarPid)
   $listHwnd=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)

@@ -793,7 +793,19 @@ public:
     }
 
     void copy_selected() {
-        if (ListView_GetSelectedCount(m_list) == 0) return;
+        if (m_scan || !result_input_available()) return;
+        const auto provider = m_result_provider;
+        const auto generation = provider->generation();
+        const auto revision = provider->selection_revision();
+        const int expected = ListView_GetSelectedCount(m_list);
+        if (expected <= 0) return;
+        const auto current = [&] {
+            return !m_scan && result_input_available() && m_result_provider.Get() == provider.Get() &&
+                provider->generation() == generation && provider->selection_revision() == revision &&
+                ListView_GetSelectedCount(m_list) == expected &&
+                provider->generation() == generation && provider->selection_revision() == revision;
+        };
+        int copied = 0;
         std::string output =
             "Status\tFile\tFolder\tFormat\tArtist\tAlbum Artist\tAlbum\tDate\tGenre\tCue Performer\tCue Album\tCue Date\tCue Genre\tMissing core fields\tCue comparison\r\n";
         int item = -1;
@@ -801,9 +813,11 @@ public:
             LVITEMW entry = {};
             entry.mask = LVIF_PARAM;
             entry.iItem = item;
-            if (!ListView_GetItem(m_list, &entry)) continue;
+            if (!ListView_GetItem(m_list, &entry) ||
+                static_cast<size_t>(item) >= provider->items().size() ||
+                provider->items()[static_cast<size_t>(item)].model != entry.lParam) return;
             const size_t row_index = static_cast<size_t>(entry.lParam);
-            if (row_index >= m_rows.size()) continue;
+            if (row_index >= m_rows.size()) return;
             const auto& row = m_rows[row_index];
             const std::string issue = cue_comparison_text(row);
             output += physical_audit_status_name(row.status);
@@ -822,8 +836,10 @@ public:
             output += '\t'; output += tsv_cell(row.missing_fields);
             output += '\t'; output += tsv_cell(issue);
             output += "\r\n";
+            ++copied;
         }
-        if (output.empty()) return;
+        // Do not replace the clipboard with a header or a surviving subset.
+        if (copied != expected || !current()) return;
 
         pfc::stringcvt::string_wide_from_utf8 wide(output.c_str());
         const size_t bytes = (wcslen(static_cast<const wchar_t*>(wide)) + 1) * sizeof(wchar_t);
@@ -841,7 +857,13 @@ public:
             GlobalFree(memory);
             return;
         }
-        EmptyClipboard();
+        // Opening the clipboard can cross a native boundary. Validate again
+        // before clearing its previous contents.
+        if (!current() || !EmptyClipboard()) {
+            CloseClipboard();
+            GlobalFree(memory);
+            return;
+        }
         if (SetClipboardData(CF_UNICODETEXT, memory) == nullptr) GlobalFree(memory);
         CloseClipboard();
     }
@@ -1742,7 +1764,7 @@ public:
                 if (GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, 8) != 4 ||
                     wcscmp(actions, L"true") != 0 ||
                     GetEnvironmentVariableW(L"RUNNER_TEMP", runner_temp, 2) == 0 ||
-                    self->m_scan || self->m_rows.size() != 2 || w_param > 7)
+                    self->m_scan || self->m_rows.size() != 2 || w_param > 8)
                     return 0x10000;
                 if (w_param == 0) return self->m_test_physical_editor_dispatches;
                 if (w_param == 1) return static_cast<LRESULT>(self->m_test_physical_editor_targets);
@@ -1799,6 +1821,10 @@ public:
                     if (selection) SafeArrayDestroy(selection);
                     const LONG count = upper - lower + 1;
                     return valid && count >= 0 && count <= 2 ? count : 0x10000;
+                }
+                if (w_param == 8) {
+                    self->copy_selected(); // Same production handler as native Ctrl+C.
+                    return 1;
                 }
                 if (l_param < 0 || l_param > 1 || !self->m_result_provider ||
                     self->m_result_provider->items().size() != 2) return 0x10000;

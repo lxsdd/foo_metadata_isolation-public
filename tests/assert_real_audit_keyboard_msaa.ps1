@@ -99,6 +99,62 @@ public static class MetadataIsolationAuditKeyboard {
       throw new InvalidOperationException("Actual Audit GetScrollInfo failed: "+Marshal.GetLastWin32Error());
     return new long[] { info.nMin,info.nMax,info.nPage,info.nPos };
   }
+  [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
+  [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr owner);
+  [DllImport("user32.dll")] static extern bool CloseClipboard();
+  [DllImport("user32.dll")] static extern IntPtr GetClipboardData(uint format);
+  [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr memory);
+  [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr memory);
+  [DllImport("kernel32.dll")] static extern UIntPtr GlobalSize(IntPtr memory);
+  public static uint ClipboardSequence() { return GetClipboardSequenceNumber(); }
+  public static string ClipboardText() {
+    bool opened=false;
+    for(int attempt=0;attempt<25 && !opened;attempt++) {
+      opened=OpenClipboard(IntPtr.Zero);
+      if(!opened) Thread.Sleep(20);
+    }
+    if(!opened) throw new InvalidOperationException("Native clipboard read remained busy");
+    try {
+      IntPtr memory=GetClipboardData(13); // CF_UNICODETEXT, actual production output.
+      ulong bytes=memory==IntPtr.Zero ? 0 : GlobalSize(memory).ToUInt64();
+      if(bytes<2 || bytes>1048576 || bytes%2!=0)
+        throw new InvalidOperationException("Expected bounded native Audit clipboard text");
+      IntPtr value=GlobalLock(memory);
+      if(value==IntPtr.Zero) throw new InvalidOperationException("Native clipboard text unavailable");
+      try {
+        string text=Marshal.PtrToStringUni(value,(int)(bytes/2));
+        int end=text.IndexOf('\0');
+        if(end<0) throw new InvalidOperationException("Native clipboard text has no terminator");
+        return text.Substring(0,end);
+      }
+      finally { GlobalUnlock(memory); }
+    } finally { CloseClipboard(); }
+  }
+  public static void FocusAndCopyPair(IntPtr audit,IntPtr list,uint expectedPid) {
+    RequireFoobar(audit,expectedPid);
+    RequireFoobar(list,expectedPid);
+    if(Send(list,LVM_GETITEMCOUNT,IntPtr.Zero,IntPtr.Zero).ToInt64()!=2)
+      throw new InvalidOperationException("Only the known two-file synthetic Audit is allowed");
+    for(int attempt=0;attempt<12 && GetForegroundWindow()!=audit;attempt++) {
+      SetForegroundWindow(audit); Thread.Sleep(120);
+    }
+    if(GetForegroundWindow()!=audit)
+      throw new InvalidOperationException("Audit was not foreground before real Ctrl+C");
+    Send(audit,WM_NEXTDLGCTL,list,new IntPtr(1));
+    if(FocusedControl(audit)!=list)
+      throw new InvalidOperationException("Audit list did not own native focus before real Ctrl+C");
+    try {
+      KeybdEvent(0x11,0,0,IntPtr.Zero); // VK_CONTROL down
+      Thread.Sleep(40);
+      if(GetForegroundWindow()!=audit || FocusedControl(audit)!=list)
+        throw new InvalidOperationException("Audit lost native input before Ctrl+C");
+      KeybdEvent(0x43,0,0,IntPtr.Zero);
+      Thread.Sleep(40);
+    } finally {
+      KeybdEvent(0x43,0,2,IntPtr.Zero);
+      KeybdEvent(0x11,0,2,IntPtr.Zero);
+    }
+  }
   public static void FocusAndSelectOne(IntPtr audit,IntPtr list,uint expectedPid) {
     RequireFoobar(audit,expectedPid);
     RequireFoobar(list,expectedPid);
