@@ -404,9 +404,21 @@ function Assert-AuditUiaEligibilityReentry {
         $editEnabled=[MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog)
         if($editEnabled){$changes+='Properties eligibility'}
         $focus=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
-        if($focus -ne $detail){$changes+='keyboard focus'}
+        if($route -eq 'COM'){
+          if($focus -ne $detail){$changes+='COM keyboard focus'}
+        } else {
+          # The outer UIA HWND router may change foreground/focus before COM
+          # dispatch. It may not capture native input in an actually hidden
+          # result tree, nor advertise focus on disabled/hidden UIA results.
+          if($mode -eq 3 -and ($focus -eq $listHwnd -or
+             [MetadataIsolationWindowLocator]::IsChild($listHwnd,$focus))){
+            $changes+='hidden native input focus'
+          }
+          if($List.Current.HasKeyboardFocus -or $Rows[0].Current.HasKeyboardFocus -or
+             $Rows[1].Current.HasKeyboardFocus){$changes+='ineligible UIA focus'}
+        }
         if($changes.Count){
-          throw "Original eligibility reentry postimage failed: mode=$mode; route=$route; fields=$($changes -join ', '); first=$firstSelected; other=$otherSelected; selected=$selected; edit=$editEnabled; focus=$focus; expected_detail=$detail; text=$text"
+          throw "Original eligibility reentry postimage failed: mode=$mode; route=$route; fields=$($changes -join ', '); first=$firstSelected; other=$otherSelected; selected=$selected; edit=$editEnabled; focus=$focus; list=$listHwnd; dialog=$Dialog; expected_detail=$detail; text=$text"
         }
       } finally {
         [void][MetadataIsolationWindowLocator]::ShowWindow($listHwnd,8)
