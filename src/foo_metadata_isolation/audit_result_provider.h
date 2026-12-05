@@ -44,9 +44,9 @@ public:
             if (!IsWindowEnabled(window)) return false;
         return true;
     }
-    bool has_keyboard_focus() const noexcept {
-        return available() && ::GetFocus() == hwnd_ &&
-            GetForegroundWindow() == GetAncestor(hwnd_, GA_ROOT);
+    bool has_native_keyboard_focus() const noexcept {
+        return available() && enabled() && IsWindowVisible(hwnd_) &&
+            ::GetFocus() == hwnd_ && GetForegroundWindow() == GetAncestor(hwnd_, GA_ROOT);
     }
 #if defined(FB2K_ENABLE_TEST_PROBES)
     std::uint64_t test_focus_requests() const noexcept { return test_focus_requests_; }
@@ -118,8 +118,12 @@ public:
                    property == UIA_IsEnabledPropertyId ||
                    property == UIA_HasKeyboardFocusPropertyId) {
             result->vt = VT_BOOL;
-            const bool value = property == UIA_HasKeyboardFocusPropertyId
-                ? has_keyboard_focus() : property != UIA_IsEnabledPropertyId || enabled();
+            bool value = property != UIA_IsEnabledPropertyId || enabled();
+            // The HWND can own native focus while a virtual row is the actual
+            // focused UIA element. Never advertise both root and row as focused.
+            if (property == UIA_HasKeyboardFocusPropertyId)
+                value = has_native_keyboard_focus() &&
+                    ListView_GetNextItem(hwnd_, -1, LVNI_FOCUSED) < 0;
             result->boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
         }
         return S_OK;
@@ -173,7 +177,7 @@ public:
         ::SetFocus(hwnd_);
         status = action_status();
         if (FAILED(status)) return status;
-        return has_keyboard_focus() ? S_OK : UIA_E_INVALIDOPERATION;
+        return has_native_keyboard_focus() ? S_OK : UIA_E_INVALIDOPERATION;
     }
     IFACEMETHODIMP get_FragmentRoot(IRawElementProviderFragmentRoot** result) override {
         if (!result) return E_POINTER;
@@ -219,7 +223,10 @@ public:
         if (!result) return E_POINTER;
         *result = nullptr;
         if (!available()) return UIA_E_ELEMENTNOTAVAILABLE;
-        return has_keyboard_focus() ? row(ListView_GetNextItem(hwnd_, -1, LVNI_FOCUSED), result) : S_OK;
+        if (!has_native_keyboard_focus()) return S_OK;
+        const int index = ListView_GetNextItem(hwnd_, -1, LVNI_FOCUSED);
+        if (index >= 0) return row(index, result);
+        return QueryInterface(__uuidof(IRawElementProviderFragment), reinterpret_cast<void**>(result));
     }
     IFACEMETHODIMP GetSelection(SAFEARRAY** result) override;
     IFACEMETHODIMP get_CanSelectMultiple(BOOL* result) override {
@@ -295,7 +302,7 @@ public:
             bool value = true;
             if (property == UIA_IsEnabledPropertyId) value = owner_->enabled();
             if (property == UIA_HasKeyboardFocusPropertyId)
-                value = owner_->has_keyboard_focus() &&
+                value = owner_->has_native_keyboard_focus() &&
                     (ListView_GetItemState(owner_->window(), index_, LVIS_FOCUSED) != 0);
             if (property == UIA_IsOffscreenPropertyId) {
                 UiaRect rect = {};

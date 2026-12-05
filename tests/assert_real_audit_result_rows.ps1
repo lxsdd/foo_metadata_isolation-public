@@ -187,6 +187,22 @@ function Assert-AuditUiaInactiveAction {
   }
 }
 
+function Test-AuditUiaNativeFocusAgreement {
+  param([IntPtr]$Dialog, $List, $Rows)
+  $listHwnd=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
+  if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $listHwnd -or
+     [MetadataIsolationWindowLocator]::GetForegroundWindow() -ne $Dialog){return $false}
+  $focused=[MetadataIsolationWindowLocator]::SendMessage(
+    $listHwnd,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1)).ToInt64() -band 0xffffffffL
+  if($focused -ge 0x80000000L){$focused-=0x100000000L}
+  if($focused -lt -1 -or $focused -ge $Rows.Count){return $false}
+  if($List.Current.HasKeyboardFocus -ne ($focused -eq -1)){return $false}
+  for($index=0;$index -lt $Rows.Count;$index++){
+    if($Rows[$index].Current.HasKeyboardFocus -ne ($index -eq $focused)){return $false}
+  }
+  return $true
+}
+
 function Assert-AuditUiaHiddenActions {
   param([IntPtr]$Dialog, $List, $Rows)
   $listHwnd=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
@@ -316,9 +332,18 @@ function Assert-AuditUiaHiddenActions {
     $callsBefore=[MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x67,[IntPtr]::new(6),[IntPtr]::Zero).ToInt64()
     $focusError=$null
     try {$List.SetFocus()} catch {$focusError=$_}
-    if($null -ne $focusError -or -not $List.Current.HasKeyboardFocus -or
-       [MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $listHwnd -or
-       [MetadataIsolationWindowLocator]::GetForegroundWindow() -ne $Dialog){
+    # UIA/native activation notifications can complete after the single call.
+    # Require the exact native focus index and all UIA root/row focus flags to
+    # converge; never repeat the action or accept a different target.
+    $focusReady=$false
+    if($null -eq $focusError){
+      for($attempt=0;$attempt -lt 40;$attempt++){
+        $focusReady=Test-AuditUiaNativeFocusAgreement $Dialog $List $Rows
+        if($focusReady){break}
+        Start-Sleep -Milliseconds 25
+      }
+    }
+    if($null -ne $focusError -or -not $focusReady){
       $callsAfter=[MetadataIsolationWindowLocator]::SendMessage($Dialog,0x8000+0x67,[IntPtr]::new(6),[IntPtr]::Zero).ToInt64()
       $actual=[MetadataIsolationAuditKeyboard]::FocusedControl($Dialog)
       $foreground=[MetadataIsolationWindowLocator]::GetForegroundWindow()
