@@ -35,6 +35,7 @@ public static class MetadataIsolationWindowLocator {
   [DllImport("user32.dll")] public static extern bool EnumWindows(Visitor visitor, IntPtr state);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr window, StringBuilder output, int maxCount);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr window, StringBuilder output, int maxCount);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr window, uint command);
   [DllImport("user32.dll")] public static extern bool IsChild(IntPtr parent, IntPtr child);
@@ -135,7 +136,15 @@ public static class MetadataIsolationWindowLocator {
       var name=new StringBuilder(512);
       GetWindowTextW(window,name,name.Capacity);
       if(name.ToString().StartsWith("Properties",StringComparison.Ordinal)) {
-        found=window; count++;
+        // A title also matches SDK helper/tooltip windows. Require the real
+        // native editor's OK and Cancel controls; never close a title-only hit.
+        var className=new StringBuilder(128);
+        GetClassNameW(window,className,className.Capacity);
+        bool editor=className.ToString()=="#32770" &&
+          GetDlgItem(window,1)!=IntPtr.Zero && GetDlgItem(window,2)!=IntPtr.Zero;
+        Console.WriteLine("AUDIT_PROPERTIES_CANDIDATE class="+className.ToString()+
+          "; editor="+editor+"; title="+name.ToString());
+        if(editor) { found=window; count++; }
       }
       return true;
     },IntPtr.Zero);
