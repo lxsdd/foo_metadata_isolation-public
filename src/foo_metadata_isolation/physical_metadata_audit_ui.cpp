@@ -117,6 +117,7 @@ constexpr UINT WM_AUDIT_TEST_ACTION_REENTRY = WM_APP + 0x65;
 constexpr UINT WM_AUDIT_TEST_HIT_TEST = WM_APP + 0x66;
 constexpr UINT WM_AUDIT_TEST_PROVIDER_ACTION = WM_APP + 0x67;
 constexpr UINT WM_AUDIT_TEST_PHYSICAL_EDITOR = WM_APP + 0x68;
+constexpr UINT WM_AUDIT_TEST_DETACH = WM_APP + 0x69;
 #endif
 
 constexpr int k_filter_problems = 0;
@@ -1934,6 +1935,23 @@ public:
                 return 4;
             };
             SetWindowLongPtrW(window, DWLP_MSGRESULT, probe());
+            return TRUE;
+        }
+        case WM_AUDIT_TEST_DETACH: {
+            wchar_t actions[8] = {}, runner_temp[2] = {};
+            if (GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, 8) == 4 &&
+                wcscmp(actions, L"true") == 0 &&
+                GetEnvironmentVariableW(L"RUNNER_TEMP", runner_temp, 2) > 0 &&
+                !self->m_scan && self->m_result_provider &&
+                (self->m_rows.size() == 1 || self->m_rows.size() == 2) &&
+                (w_param == 0 || w_param == 1)) {
+                const LRESULT value = w_param == 0 ?
+                    static_cast<LRESULT>(g_audit_detach_checks.load() + 1) :
+                    (g_audit_detach_pass.load() ? 1 : 0);
+                SetWindowLongPtrW(window, DWLP_MSGRESULT, value);
+                return TRUE;
+            }
+            SetWindowLongPtrW(window, DWLP_MSGRESULT, 0);
             return TRUE;
         }
         case WM_AUDIT_TEST_ACTION_REENTRY: {

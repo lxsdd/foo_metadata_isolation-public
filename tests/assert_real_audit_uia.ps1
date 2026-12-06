@@ -821,6 +821,30 @@ if(-not $containerPattern.Current.CanSelectMultiple -or $containerPattern.Curren
 Write-Host 'PRODUCTION_AUDIT_UIA_MULTISELECTION=PASS'
 # Hold client COM proxies through actual native close and reopen. Both the
 # element read and the already acquired SelectionItem action must be rejected.
+$closedRootSelection=$containerPattern
+$detachBefore=[MetadataIsolationWindowLocator]::SendMessage(
+  $window,0x8000+0x69,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+if($detachBefore -lt 1 -or $detachBefore -ge 0x10000){
+  throw 'Original native provider teardown checkpoint unavailable'
+}
+$assertClosedRoot={
+  $rejected=$false
+  try {
+    $oldSelection=@($closedRootSelection.Current.GetSelection())
+    # UIA may project a disconnected root as an empty default. It must
+    # never return retained old children or children from a newly opened HWND.
+    $rejected=$oldSelection.Count -eq 0
+  } catch {
+    $errorValue=$_.Exception
+    while($null -ne $errorValue){
+      if($errorValue -is [System.Windows.Automation.ElementNotAvailableException] -or
+         $errorValue.HResult -eq -2147220991){$rejected=$true;break}
+      $errorValue=$errorValue.InnerException
+    }
+    if(-not $rejected){throw}
+  }
+  if(-not $rejected){throw 'Retained closed root disclosed an old or reopened physical selection'}
+}
 $closedRow=$pair[0]
 $closedPattern=$firstPattern
 $closedIdentity=$closedRow.GetRuntimeId() -join ','
@@ -831,6 +855,7 @@ for($i=0;$i -lt 50;$i++){
 }
 if([MetadataIsolationWindowLocator]::FindOwned($FoobarPid,$title) -ne [IntPtr]::Zero){throw 'Native Audit close failed'}
 Assert-AuditUiaStale $closedRow $closedPattern
+& $assertClosedRoot
 $reopenReport = & $InvokeSelectionProbe $fixture
 if(-not (Select-String -LiteralPath $reopenReport -Pattern '^audit_selection_dispatched=true$' -Quiet)){
   throw 'Original Audit did not reopen for synthetic selection'
@@ -844,6 +869,17 @@ $reopenedRows=Assert-AuditUiaRows $window $uiList 1 @('track-01.mp3')
 if(($reopenedRows[0].GetRuntimeId() -join ',') -ceq $closedIdentity){throw 'Reopened Audit reused a dead result identity'}
 Assert-AuditUiaSelection $window $reopenedRows[0] 'track-01.mp3'
 Assert-AuditUiaStale $closedRow $closedPattern
+& $assertClosedRoot
+$detachAfter=[MetadataIsolationWindowLocator]::SendMessage(
+  $window,0x8000+0x69,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+$detachPass=[MetadataIsolationWindowLocator]::SendMessage(
+  $window,0x8000+0x69,[IntPtr]::new(1),[IntPtr]::Zero).ToInt64()
+if($detachAfter -ne $detachBefore+1 -or $detachPass -ne 1 -or
+   [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+  throw 'Original native teardown exposed provider data/actions before COM cleanup'
+}
+Write-Host 'PRODUCTION_AUDIT_UIA_DETACH_BEFORE_COM_CLEANUP=PASS'
+Write-Host 'PRODUCTION_AUDIT_UIA_CLOSED_ROOT_REOPEN_SELECTION_REJECTED=PASS'
 Write-Host 'PRODUCTION_AUDIT_UIA_TEARDOWN_REOPEN_LIFETIME=PASS'
 . ./tests/assert_real_audit_scroll.ps1
 Assert-AuditUiaScrolling $window $uiList $fixture $InvokeManyProbe $InvokeSelectionProbe $FoobarPid

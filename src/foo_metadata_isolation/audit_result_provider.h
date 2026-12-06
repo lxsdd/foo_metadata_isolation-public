@@ -24,6 +24,10 @@ class AuditResultRow;
 // HWND values can be reused after close. Include a process-lifetime instance
 // serial so retained client identities cannot alias a newly opened dialog.
 std::atomic<std::uint64_t> g_audit_result_instances{0};
+#if defined(FB2K_ENABLE_TEST_PROBES)
+std::atomic<std::uint64_t> g_audit_detach_checks{0};
+std::atomic_bool g_audit_detach_pass{false};
+#endif
 class AuditResultList final : public Microsoft::WRL::RuntimeClass<
     Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
     IRawElementProviderSimple, IRawElementProviderFragment,
@@ -79,8 +83,13 @@ public:
         UiaRaiseStructureChangedEvent(this, StructureChangeType_ChildrenInvalidated, nullptr, 0);
     }
     void detach() {
-        invalidate();
+#if defined(FB2K_ENABLE_TEST_PROBES)
+        test_detaching_ = true;
+#endif
+        // UIA disconnection can reenter retained COM interfaces. Retire the
+        // HWND before invalidating rows or calling any external cleanup.
         hwnd_ = nullptr;
+        invalidate();
     }
     HRESULT row(int index, IRawElementProviderFragment** result);
     void selection_changed(const NMLISTVIEW& change) {
@@ -288,6 +297,7 @@ private:
     std::uint64_t selection_revision_ = 0;
     std::uint64_t selection_requests_ = 0;
 #if defined(FB2K_ENABLE_TEST_PROBES)
+    bool test_detaching_ = false;
     std::uint64_t test_focus_requests_ = 0;
     std::uint64_t test_select_all_keyups_ = 0;
 #endif
@@ -500,6 +510,56 @@ private:
 };
 
 inline void AuditResultList::invalidate() {
+#if defined(FB2K_ENABLE_TEST_PROBES)
+    if (test_detaching_) {
+        // Actual WM_NCDESTROY checkpoint, before generation invalidation and
+        // UIA disconnection. Exercise retained production COM interfaces while
+        // the old native child is still in its destruction callback.
+        bool pass = !available() && action_status() == UIA_E_ELEMENTNOTAVAILABLE;
+        SAFEARRAY* selection = nullptr;
+        pass = (GetSelection(&selection) == UIA_E_ELEMENTNOTAVAILABLE && !selection) && pass;
+        if (selection) SafeArrayDestroy(selection);
+        Microsoft::WRL::ComPtr<IRawElementProviderFragment> fragment;
+        pass = (GetFocus(&fragment) == UIA_E_ELEMENTNOTAVAILABLE && !fragment) && pass;
+        fragment.Reset();
+        pass = (Navigate(NavigateDirection_FirstChild, &fragment) == UIA_E_ELEMENTNOTAVAILABLE &&
+            !fragment) && pass;
+        fragment.Reset();
+        pass = (ElementProviderFromPoint(0, 0, &fragment) == UIA_E_ELEMENTNOTAVAILABLE &&
+            !fragment) && pass;
+        Microsoft::WRL::ComPtr<IRawElementProviderFragmentRoot> root;
+        pass = (get_FragmentRoot(&root) == UIA_E_ELEMENTNOTAVAILABLE && !root) && pass;
+        UiaRect bounds = {};
+        pass = (get_BoundingRectangle(&bounds) == UIA_E_ELEMENTNOTAVAILABLE &&
+            bounds.left == 0 && bounds.top == 0 && bounds.width == 0 && bounds.height == 0) && pass;
+        VARIANT name;
+        VariantInit(&name);
+        pass = (GetPropertyValue(UIA_NamePropertyId, &name) == UIA_E_ELEMENTNOTAVAILABLE &&
+            name.vt == VT_EMPTY) && pass;
+        VariantClear(&name);
+        BOOL multiple = TRUE;
+        pass = (get_CanSelectMultiple(&multiple) == UIA_E_ELEMENTNOTAVAILABLE && !multiple) && pass;
+        BOOL required = TRUE;
+        pass = (get_IsSelectionRequired(&required) == UIA_E_ELEMENTNOTAVAILABLE && !required) && pass;
+        pass = (SetFocus() == UIA_E_ELEMENTNOTAVAILABLE) && pass;
+        Microsoft::WRL::ComPtr<IRawElementProviderFragment> child;
+        pass = (row(0, &child) == UIA_E_ELEMENTNOTAVAILABLE && !child) && pass;
+        // Pin a real retained row before its weak entry can be released by UIA.
+        if (!live_rows_.empty()) {
+            Microsoft::WRL::ComPtr<AuditResultRow> retained(live_rows_.front());
+            BOOL selected = TRUE;
+            pass = (retained->get_IsSelected(&selected) == UIA_E_ELEMENTNOTAVAILABLE &&
+                !selected) && pass;
+            pass = (retained->Select() == UIA_E_ELEMENTNOTAVAILABLE &&
+                retained->AddToSelection() == UIA_E_ELEMENTNOTAVAILABLE &&
+                retained->RemoveFromSelection() == UIA_E_ELEMENTNOTAVAILABLE &&
+                retained->SetFocus() == UIA_E_ELEMENTNOTAVAILABLE &&
+                retained->ScrollIntoView() == UIA_E_ELEMENTNOTAVAILABLE) && pass;
+        } else pass = false; // The regression deliberately retains a real row.
+        g_audit_detach_pass.store(pass);
+        ++g_audit_detach_checks;
+    }
+#endif
     ++generation_; // Block SelectionItem actions before any queued COM cleanup.
     items_.clear();
     std::vector<Microsoft::WRL::ComPtr<IRawElementProviderSimple>> retiring;
