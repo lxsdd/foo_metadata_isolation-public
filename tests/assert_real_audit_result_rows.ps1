@@ -1405,3 +1405,100 @@ function Assert-AuditFocusPostimage {
   }
   Write-Host 'PRODUCTION_AUDIT_UIA_FOCUS_POSTIMAGE_RECOVERY=PASS'
 }
+
+function Assert-AuditRebuildSelectionIdentity {
+  param([IntPtr]$Dialog, $List, [int]$FoobarPid)
+  $native=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
+  $detail=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1212)
+  $selection=$List.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+  $clipboard=[MetadataIsolationAuditKeyboard]::ClipboardSequence()
+  $dispatches=[MetadataIsolationWindowLocator]::SendMessage(
+    $Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+  if($dispatches -lt 0 -or $dispatches -ge 0x10000){
+    throw 'Original rebuild fixture has no physical-editor counter'
+  }
+  foreach($action in @('Sort','Filter')){
+    foreach($count in @(1,2)){
+      foreach($mode in @(0,3,7)){
+        $indices=if($mode -eq 0){@(0)}else{@(0,1)}
+        foreach($corruptIndex in $indices){
+          [MetadataIsolationWindowLocator]::SelectFilter($Dialog,0)
+          $rows=Assert-AuditUiaRows $Dialog $List 2 @('track-01.mp3','track-02.mp3')
+          $first=$rows[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+          $other=$rows[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+          $first.Select()
+          if($count -eq 2){$other.AddToSelection()}
+          $names=@($rows | ForEach-Object {$_.Current.Name})
+          $old=$rows[0]
+          $oldPattern=$first
+          $oldId=$old.GetRuntimeId() -join ','
+          [void][MetadataIsolationWindowLocator]::SendMessage(
+            $Dialog,0x0028,$detail,[IntPtr]::new(1))
+          if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $detail){
+            throw 'Rebuild fixture could not focus read-only native detail'
+          }
+          if($mode -ne 0){
+            if([MetadataIsolationWindowLocator]::SendMessage(
+                $Dialog,0x8000+0x68,[IntPtr]::new($mode),[IntPtr]::new($corruptIndex)).ToInt64() -ne 1){
+              throw 'Original rebuild fixture could not replace the native model key'
+            }
+          }
+          # Real native header/filter control paths; never repair the key
+          # before rebuilding, or the test would hide a promoted wrong target.
+          if($action -eq 'Sort'){[MetadataIsolationWindowLocator]::SortFirstColumn($Dialog)}
+          else {[MetadataIsolationWindowLocator]::SelectFilter($Dialog,1)}
+          $fresh=Assert-AuditUiaRows $Dialog $List 2 @('track-01.mp3','track-02.mp3')
+          $actual=@($selection.Current.GetSelection())
+          $poisoned=$mode -ne 0 -and $corruptIndex -lt $count
+          $expected=if($poisoned){0}else{$count}
+          if($actual.Count -ne $expected -or [MetadataIsolationWindowLocator]::SendMessage(
+               $native,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne $expected){
+            throw "Rebuild retained an untrusted or partial physical selection: action=$action; mode=$mode; count=$count; index=$corruptIndex"
+          }
+          if($expected -eq 0){
+            if([MetadataIsolationWindowLocator]::ReadEditText($detail) -cne 'No result selected.' -or
+               [MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog)){
+              throw 'Rejected rebuild retained stale detail or an actionable physical target'
+            }
+          } else {
+            $selectedNames=@($actual | ForEach-Object {$_.Current.Name} | Sort-Object)
+            $expectedNames=@($names[0..($count-1)] | Sort-Object)
+            if(($selectedNames -join ';') -cne ($expectedNames -join ';')){
+              throw 'Native rebuild selected a different physical source'
+            }
+            if($expected -eq 1){
+              $leaf=[regex]::Match($expectedNames[0],'track-0[12]\.mp3').Value
+              if([string]::IsNullOrEmpty($leaf) -or
+                 -not ([MetadataIsolationWindowLocator]::ReadEditText($detail)).Contains($leaf)){
+                throw 'Trusted single selection did not restore its exact native detail'
+              }
+            } elseif([MetadataIsolationWindowLocator]::ReadEditText($detail) -cne
+                     '2 results selected. Select one to read its details.'){
+              throw 'Trusted complete selection did not restore native multi-selection detail'
+            }
+          }
+          foreach($row in $fresh){
+            if(($row.GetRuntimeId() -join ',') -ceq $oldId){
+              throw 'Original rebuild failed to replace the retained row generation'
+            }
+          }
+          if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $detail -or
+             [MetadataIsolationAuditKeyboard]::ClipboardSequence() -ne $clipboard -or
+             [MetadataIsolationWindowLocator]::SendMessage(
+               $Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne $dispatches -or
+             [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+            throw 'Read-only rebuild changed input focus, clipboard or physical-editor dispatch'
+          }
+          Assert-AuditUiaStale $old $oldPattern
+        }
+      }
+    }
+    Write-Host ("PRODUCTION_AUDIT_REBUILD_TRUSTED_SELECTION_"+$action.ToUpperInvariant()+"=PASS")
+  }
+  [MetadataIsolationWindowLocator]::SelectFilter($Dialog,0)
+  $rows=Assert-AuditUiaRows $Dialog $List 2 @('track-01.mp3','track-02.mp3')
+  $leaf=[regex]::Match($rows[0].Current.Name,'track-0[12]\.mp3').Value
+  Assert-AuditUiaSelection $Dialog $rows[0] $leaf
+  Write-Host 'PRODUCTION_AUDIT_REBUILD_TRUSTED_SELECTION_RECOVERY=PASS'
+  return ,$rows
+}

@@ -1316,16 +1316,39 @@ public:
         }
         std::set<std::string> selected_paths;
         if (preserve_selection) {
+            const auto provider = m_result_provider;
+            const auto generation = provider->generation();
+            const auto revision = provider->selection_revision();
+            const HWND list = m_list;
+            const int expected = ListView_GetSelectedCount(list);
+            const auto current = [&] {
+                return provider->available() && provider->window() == list &&
+                    provider->generation() == generation && provider->selection_revision() == revision &&
+                    m_result_provider.Get() == provider.Get() && m_list == list &&
+                    provider->items().size() == static_cast<size_t>(ListView_GetItemCount(list)) &&
+                    ListView_GetSelectedCount(list) == expected &&
+                    provider->generation() == generation && provider->selection_revision() == revision;
+            };
+            bool valid = current();
+            int captured = 0;
             int item = -1;
-            while ((item = ListView_GetNextItem(m_list, item, LVNI_SELECTED)) >= 0) {
+            while (valid && (item = ListView_GetNextItem(list, item, LVNI_SELECTED)) >= 0) {
                 LVITEMW entry = {};
                 entry.mask = LVIF_PARAM;
                 entry.iItem = item;
-                if (ListView_GetItem(m_list, &entry)) {
-                    const size_t row_index = static_cast<size_t>(entry.lParam);
-                    if (row_index < m_rows.size()) selected_paths.insert(m_rows[row_index].path);
+                valid = current() && captured < expected &&
+                    static_cast<size_t>(item) < provider->items().size() &&
+                    ListView_GetItem(list, &entry) && current() &&
+                    provider->items()[static_cast<size_t>(item)].model == entry.lParam &&
+                    static_cast<size_t>(entry.lParam) < m_rows.size();
+                if (valid) {
+                    selected_paths.insert(m_rows[static_cast<size_t>(entry.lParam)].path);
+                    ++captured;
                 }
             }
+            // Never promote an untrusted native key into a fresh actionable
+            // selection. Keep the complete trusted snapshot or clear it all.
+            if (!valid || captured != expected || !current()) selected_paths.clear();
         }
 
         std::vector<size_t> visible;
