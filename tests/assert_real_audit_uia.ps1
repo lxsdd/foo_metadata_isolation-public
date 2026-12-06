@@ -824,6 +824,7 @@ if(-not $containerPattern.Current.CanSelectMultiple -or $containerPattern.Curren
 Write-Host 'PRODUCTION_AUDIT_UIA_MULTISELECTION=PASS'
 # Hold client COM proxies through actual native close and reopen. Both the
 # element read and the already acquired SelectionItem action must be rejected.
+$closedScanToken=Get-AuditScanToken $window
 $closedRootSelection=$containerPattern
 $detachBefore=[MetadataIsolationWindowLocator]::SendMessage(
   $window,0x8000+0x69,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
@@ -884,6 +885,7 @@ if($detachAfter -ne $detachBefore+1 -or $detachPass -ne 1 -or
 Write-Host 'PRODUCTION_AUDIT_UIA_DETACH_BEFORE_COM_CLEANUP=PASS'
 Write-Host 'PRODUCTION_AUDIT_UIA_CLOSED_ROOT_REOPEN_SELECTION_REJECTED=PASS'
 Write-Host 'PRODUCTION_AUDIT_UIA_TEARDOWN_REOPEN_LIFETIME=PASS'
+Assert-AuditScanNotifications $window $uiList $FoobarPid $closedScanToken
 . ./tests/assert_real_audit_scroll.ps1
 Assert-AuditUiaScrolling $window $uiList $fixture $InvokeManyProbe $InvokeSelectionProbe $FoobarPid
 if((Get-FileHash -LiteralPath $second -Algorithm SHA256).Hash -ne $before){throw 'Two-row UIA audit modified second MP3'}

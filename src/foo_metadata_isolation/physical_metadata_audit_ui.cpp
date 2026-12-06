@@ -118,6 +118,7 @@ constexpr UINT WM_AUDIT_TEST_HIT_TEST = WM_APP + 0x66;
 constexpr UINT WM_AUDIT_TEST_PROVIDER_ACTION = WM_APP + 0x67;
 constexpr UINT WM_AUDIT_TEST_PHYSICAL_EDITOR = WM_APP + 0x68;
 constexpr UINT WM_AUDIT_TEST_DETACH = WM_APP + 0x69;
+constexpr UINT WM_AUDIT_TEST_SCAN = WM_APP + 0x6A;
 #endif
 
 constexpr int k_filter_problems = 0;
@@ -372,10 +373,21 @@ int compare_rows(const physical_audit_row& left, const physical_audit_row& right
     return metadb::path_compare(left.path.c_str(), right.path.c_str());
 }
 
+std::atomic<std::uint64_t> g_audit_scan_tokens{0};
+
+void post_scan_message(HWND window, UINT message, std::uint64_t token) {
+    // Split the complete token on both architectures; neither progress nor
+    // completion may address a scan by a reusable native HWND alone.
+    PostMessageW(window, message,
+        static_cast<WPARAM>(static_cast<std::uint32_t>(token)),
+        static_cast<LPARAM>(static_cast<std::uint32_t>(token >> 32)));
+}
+
 struct scan_state {
     explicit scan_state(audit_scope source_scope)
-        : scope(source_scope), logger("physical_metadata_audit", "PHYSICAL_READ_ONLY") {}
+        : token(++g_audit_scan_tokens), scope(source_scope), logger("physical_metadata_audit", "PHYSICAL_READ_ONLY") {}
 
+    const std::uint64_t token;
     audit_scope scope;
     metadb_handle_list source_items;
     physical_audit_batch batch;
@@ -383,6 +395,8 @@ struct scan_state {
     std::atomic_size_t progress_done{0};
     std::atomic_size_t progress_total{0};
     std::atomic_bool cancel_requested{false};
+    std::atomic_bool completed{false};
+    std::atomic_bool completion_aborted{false};
     std::string error;
     operation_logger logger;
 };
@@ -530,6 +544,7 @@ public:
         refresh_list(false);
 
         m_scan = state;
+        m_last_scan_token = state->token;
         m_close_when_done = false;
         set_scan_busy(true);
         EnableWindow(GetDlgItem(m_window, IDC_AUDIT_RESCAN), FALSE);
@@ -545,6 +560,15 @@ public:
                 log_flag("read_only", true),
             });
 
+#if defined(FB2K_ENABLE_TEST_PROBES)
+        if (m_test_hold_scan_completion) {
+            // A correctly addressed premature notification must not publish
+            // an uncompleted worker. This happens before the worker starts.
+            SendMessageW(m_window, WM_AUDIT_DONE,
+                static_cast<WPARAM>(static_cast<std::uint32_t>(state->token)),
+                static_cast<LPARAM>(static_cast<std::uint32_t>(state->token >> 32)));
+        }
+#endif
         const HWND target_window = m_window;
         service_ptr_t<threaded_process_callback_lambda> worker;
 
@@ -554,7 +578,7 @@ public:
             [](threaded_process_callback::ctx_t) {},
             [state, target_window](threaded_process_status& status, abort_callback& abort) {
                 try {
-                    PostMessageW(target_window, WM_AUDIT_PROGRESS, 0, 0);
+                    post_scan_message(target_window, WM_AUDIT_PROGRESS, state->token);
                     metadb_handle_list candidates;
                     std::set<std::string, audit_path_less> candidate_paths;
                     const size_t source_count = state->source_items.get_count();
@@ -579,11 +603,7 @@ public:
                     const physical_target_map mapping = map_to_physical_targets(candidates);
                     state->mapping_rejected = mapping.rejected_count;
                     state->progress_total.store(mapping.handles.get_count());
-                    PostMessageW(
-                        target_window,
-                        WM_AUDIT_PROGRESS,
-                        0,
-                        static_cast<LPARAM>(mapping.handles.get_count()));
+                    post_scan_message(target_window, WM_AUDIT_PROGRESS, state->token);
                     state->batch = audit_physical_metadata(
                         mapping.handles,
                         status,
@@ -593,11 +613,7 @@ public:
                             state->progress_done.store(done);
                             state->progress_total.store(total);
                             if ((done & 0x0Fu) == 0 || done == total) {
-                                PostMessageW(
-                                    target_window,
-                                    WM_AUDIT_PROGRESS,
-                                    static_cast<WPARAM>(done),
-                                    static_cast<LPARAM>(total));
+                                post_scan_message(target_window, WM_AUDIT_PROGRESS, state->token);
                             }
                         });
                 } catch (const exception_aborted&) {
@@ -607,7 +623,9 @@ public:
                 }
             },
             [state, target_window](threaded_process_callback::ctx_t, bool aborted) {
-                PostMessageW(target_window, WM_AUDIT_DONE, aborted ? 1 : 0, 0);
+                state->completion_aborted.store(aborted, std::memory_order_relaxed);
+                state->completed.store(true, std::memory_order_release);
+                post_scan_message(target_window, WM_AUDIT_DONE, state->token);
             });
 
         threaded_process::g_run_modeless(
@@ -1982,6 +2000,38 @@ public:
             SetWindowLongPtrW(window, DWLP_MSGRESULT, probe());
             return TRUE;
         }
+        case WM_AUDIT_TEST_SCAN: {
+            wchar_t actions[8] = {}, runner_temp[2] = {};
+            if (GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, 8) != 4 ||
+                wcscmp(actions, L"true") != 0 ||
+                GetEnvironmentVariableW(L"RUNNER_TEMP", runner_temp, 2) == 0 ||
+                self->m_scope != audit_scope::selection ||
+                self->m_seed.get_count() == 0 || self->m_seed.get_count() > 2 || w_param > 5) {
+                SetWindowLongPtrW(window, DWLP_MSGRESULT, 0);
+                return TRUE;
+            }
+            LRESULT result = 0;
+            if (w_param == 0)
+                result = static_cast<LRESULT>(static_cast<std::uint32_t>(self->m_last_scan_token) + 1);
+            else if (w_param == 1)
+                result = static_cast<LRESULT>(static_cast<std::uint32_t>(self->m_last_scan_token >> 32) + 1);
+            else if (w_param == 2 && !self->m_scan) {
+                self->m_test_hold_scan_completion = true;
+                self->m_test_scan_completions_held = 0;
+                result = 1;
+            } else if (w_param == 3 && self->m_scan)
+                result = self->m_test_scan_completions_held;
+            else if (w_param == 4)
+                result = static_cast<LRESULT>(self->m_test_scan_progress_accepted + 1);
+            else if (w_param == 5 && self->m_scan &&
+                     self->m_scan->completed.load(std::memory_order_acquire)) {
+                self->m_test_hold_scan_completion = false;
+                post_scan_message(window, WM_AUDIT_DONE, self->m_scan->token);
+                result = 1;
+            }
+            SetWindowLongPtrW(window, DWLP_MSGRESULT, result);
+            return TRUE;
+        }
         case WM_AUDIT_TEST_DETACH: {
             wchar_t actions[8] = {}, runner_temp[2] = {};
             if (GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, 8) == 4 &&
@@ -2039,13 +2089,27 @@ public:
             self->on_start_scan();
             return TRUE;
         case WM_AUDIT_PROGRESS:
-            self->on_progress(
-                static_cast<size_t>(w_param),
-                static_cast<size_t>(l_param));
+        case WM_AUDIT_DONE: {
+            const std::uint64_t token = static_cast<std::uint32_t>(w_param) |
+                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(l_param)) << 32);
+            const auto state = self->m_scan;
+            if (!state || state->token != token) return TRUE;
+            if (message == WM_AUDIT_PROGRESS) {
+#if defined(FB2K_ENABLE_TEST_PROBES)
+                ++self->m_test_scan_progress_accepted;
+#endif
+                self->on_progress(state->progress_done.load(), state->progress_total.load());
+            } else if (state->completed.load(std::memory_order_acquire)) {
+#if defined(FB2K_ENABLE_TEST_PROBES)
+                if (self->m_test_hold_scan_completion) {
+                    ++self->m_test_scan_completions_held;
+                    return TRUE;
+                }
+#endif
+                self->on_scan_done(state->completion_aborted.load(std::memory_order_relaxed));
+            }
             return TRUE;
-        case WM_AUDIT_DONE:
-            self->on_scan_done(w_param != 0);
-            return TRUE;
+        }
         case WM_DESTROY:
             if (self->m_modeless_registered) {
                 modeless_dialog_manager::g_remove(window);
@@ -2131,12 +2195,16 @@ private:
     fb2k::CCoreDarkModeHooks m_dark;
     dialog_tooltips m_tooltips;
     std::shared_ptr<scan_state> m_scan;
+    std::uint64_t m_last_scan_token = 0;
     std::vector<physical_audit_row> m_rows;
     int m_column_widths[column_count] = {};
     bool m_column_visible[column_count] = {};
     bool m_close_when_done = false;
     bool m_pending_scan = false;
 #if defined(FB2K_ENABLE_TEST_PROBES)
+    bool m_test_hold_scan_completion = false;
+    unsigned m_test_scan_completions_held = 0;
+    unsigned m_test_scan_progress_accepted = 0;
     bool m_test_fail_next_library_enumeration = false;
     int m_test_action_reentry = 0;
     unsigned m_test_physical_editor_dispatches = 0;

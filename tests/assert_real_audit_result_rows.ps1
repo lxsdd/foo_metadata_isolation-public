@@ -1603,3 +1603,85 @@ function Assert-AuditNativeDetailIdentity {
   & $assertDetail 1 $false
   Write-Host 'PRODUCTION_AUDIT_NATIVE_DETAIL_IDENTITY_RECOVERY=PASS'
 }
+
+function Get-AuditScanToken {
+  param([IntPtr]$Dialog)
+  $low=[MetadataIsolationWindowLocator]::SendMessage(
+    $Dialog,0x8000+0x6a,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+  $high=[MetadataIsolationWindowLocator]::SendMessage(
+    $Dialog,0x8000+0x6a,[IntPtr]::new(1),[IntPtr]::Zero).ToInt64()
+  if($low -lt 1 -or $low -ge 0x10000 -or $high -lt 1 -or $high -ge 0x10000){
+    throw 'Original scan-token fixture unavailable'
+  }
+  return [pscustomobject]@{Low=$low-1;High=$high-1}
+}
+
+function Assert-AuditScanNotifications {
+  param([IntPtr]$Dialog, $List, [int]$FoobarPid, $ClosedToken)
+  $token=Get-AuditScanToken $Dialog
+  if($token.Low -eq $ClosedToken.Low -and $token.High -eq $ClosedToken.High){
+    throw 'Reopened Audit reused the closed scan identity'
+  }
+  $native=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
+  $rows=Assert-AuditUiaRows $Dialog $List 1 @('track-01.mp3')
+  $old=$rows[0]
+  $oldPattern=$old.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $clipboard=[MetadataIsolationAuditKeyboard]::ClipboardSequence()
+  if([MetadataIsolationWindowLocator]::SendMessage(
+      $Dialog,0x8000+0x6a,[IntPtr]::new(2),[IntPtr]::Zero).ToInt64() -ne 1){
+    throw 'Disposable scan completion hold could not be armed'
+  }
+  [MetadataIsolationWindowLocator]::Rescan($Dialog)
+  $held=0
+  for($attempt=0;$attempt -lt 200;$attempt++){
+    $held=[MetadataIsolationWindowLocator]::SendMessage(
+      $Dialog,0x8000+0x6a,[IntPtr]::new(3),[IntPtr]::Zero).ToInt64()
+    if($held -eq 1){break}
+    if($held -ne 0){throw 'Premature completion was accepted before the actual scan worker completed'}
+    Start-Sleep -Milliseconds 25
+  }
+  if($held -ne 1 -or [MetadataIsolationWindowLocator]::ItemCount($Dialog) -ne 0 -or
+     [MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog)){
+    throw 'Actual replacement scan was not held before publication'
+  }
+  $current=Get-AuditScanToken $Dialog
+  $progress=[MetadataIsolationWindowLocator]::SendMessage(
+    $Dialog,0x8000+0x6a,[IntPtr]::new(4),[IntPtr]::Zero).ToInt64()
+  try {
+    # Deliver the closed dialog's real token to the reopened HWND, regardless
+    # of whether this Windows run happened to reuse the numeric HWND value.
+    # Also vary only the high half to prove the full token on Win32 and x64.
+    foreach($stale in @($ClosedToken,
+        [pscustomobject]@{Low=$current.Low;High=$current.High+1})){
+      foreach($message in @((0x8000+0x62),(0x8000+0x63))){
+        [void][MetadataIsolationWindowLocator]::SendMessage(
+          $Dialog,[uint32]$message,[IntPtr]::new($stale.Low),[IntPtr]::new($stale.High))
+        if([MetadataIsolationWindowLocator]::SendMessage(
+             $Dialog,0x8000+0x6a,[IntPtr]::new(3),[IntPtr]::Zero).ToInt64() -ne 1 -or
+           [MetadataIsolationWindowLocator]::SendMessage(
+             $Dialog,0x8000+0x6a,[IntPtr]::new(4),[IntPtr]::Zero).ToInt64() -ne $progress -or
+           [MetadataIsolationWindowLocator]::ItemCount($Dialog) -ne 0 -or
+           [MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog) -or
+           [MetadataIsolationAuditKeyboard]::ClipboardSequence() -ne $clipboard -or
+           [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+          throw 'Stale scan notification changed the current scan or published a physical result'
+        }
+      }
+    }
+  } finally {
+    if([MetadataIsolationWindowLocator]::SendMessage(
+        $Dialog,0x8000+0x6a,[IntPtr]::new(5),[IntPtr]::Zero).ToInt64() -ne 1){
+      throw 'Held original scan could not resume its genuine completion'
+    }
+  }
+  Assert-CompletedAudit $Dialog
+  $fresh=Assert-AuditUiaRows $Dialog $List 1 @('track-01.mp3')
+  Assert-AuditUiaStale $old $oldPattern
+  Assert-AuditUiaSelection $Dialog $fresh[0] 'track-01.mp3'
+  if([MetadataIsolationAuditKeyboard]::ClipboardSequence() -ne $clipboard -or
+     [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+    throw 'Recovered replacement scan copied data or opened physical Properties'
+  }
+  Write-Host 'PRODUCTION_AUDIT_SCAN_STALE_TOKEN_AND_PREMATURE_COMPLETION_REJECTED=PASS'
+  Write-Host 'PRODUCTION_AUDIT_SCAN_CURRENT_COMPLETION_RECOVERY=PASS'
+}
