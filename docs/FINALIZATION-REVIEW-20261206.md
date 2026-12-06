@@ -24,8 +24,8 @@ No replacement registry or foreign task/controller change is introduced.
 | Rollback/concurrency | ordered SDK locks, complete source stale check, verified backups, immediate pre-install check, installed-byte/postimage checks and recovery | Best-effort in-process rollback, not a crash/power-loss-atomic filesystem transaction; non-cooperating external writers remain outside the SDK-lock guarantee |
 | UIA/MSAA/input lifetime | retained provider instances/generations, native binding/revision snapshots, GUI STA, close/sort/filter/focus/clipboard/no-effect regressions | Automated original-host evidence; personal screenreader acceptance still pending |
 | Async scan ownership | shared worker state, cancellation and throttled progress | R1 below is corrected by this delta; native retest required |
-| Performance/backpressure | shared-source virtual projections and 111-track benchmark; audit scan progress every 16 results | R2 remains open; no large-owner-library latency acceptance claimed |
-| Configuration / presets | native cfg defaults/apply/reset, malformed geometry/column validation and original column-state runtime tests | Synthetic cfg behavior qualified; owner's exact presets/profile round-trip not tested or imported |
+| Performance/backpressure | shared-source virtual projections and 111-track benchmark; audit scan progress every 16 results | R2 corrected below; no large-owner-library latency acceptance claimed |
+| Configuration / presets | native cfg defaults/apply/reset, malformed geometry/column validation and original column-state runtime tests | Native column-state/parser behavior qualified; Preferences apply/reset is source-reviewed, not a claimed personal native preset/profile round-trip |
 | Maintainability / diagnostics | one physical mapper, common trusted selection snapshot, narrow storage adapters, redacted structured logs, test-only probes excluded from ordinary Release | Keep this separation; historical status documents are not current qualification receipts |
 | Authentic third-party behavior | real Masstagger 1.9.3 native tests and three-component pinned co-load | Synthetic actual-host evidence only; authenticated ordinary Discogger GUI and user's Masstagger presets remain separate |
 | Publication / privacy | source provenance, history triage, publication hold, artifact queries | Zero artifacts; no install, binary delivery, secrets or productive-media test |
@@ -41,20 +41,26 @@ No replacement registry or foreign task/controller change is introduced.
   an intentionally premature correct-token completion, inject the closed scan's
   old token and a high-half-only mismatch, then release the genuine completion.
   They do not claim that Windows actually reused a numeric HWND in that run.
-- **R2 — open performance consolidation:** native Ctrl+A currently refreshes
-  full trusted selection/detail snapshots on each selected-row notification.
-  The component therefore repeats growing full-selection scans. Consolidate
-  publication for a bulk selection and retain revision/reentry guards; measure
-  snapshot counts in the original host rather than claiming an unmeasured
-  owner-library speedup.
-- **R3 — open native information-tip binding:** LVN_GETINFOTIPW still indexes
-  the model from an in-range native LPARAM without the displayed provider
-  identity check. Bind it to the same current row identity and add positive,
-  invalid-key and valid-other-model native callback regressions.
+- **R2 — corrected component bulk-selection amplification:** Ctrl+A now
+  defers repeated detail/button snapshots and selected-item UIA events until
+  completion. Selection revisions and native callbacks still run, preserving
+  interruption guards. One root selection-invalidation event follows the live
+  detail update. The original 48-file native key regression requires exactly
+  two complete snapshots (button/detail), zero for repeated no-op Ctrl+A, and
+  rejection of reentrant copy/physical-editor requests during the batch.
+  This bounds component snapshot amplification, not all SDK internal work or
+  owner-library wall-clock latency.
+- **R3 — corrected native information-tip binding:** LVN_GETINFOTIPW verifies
+  the native key against the current displayed provider generation and returns
+  only that cached row's tooltip. Original native callback tests reject invalid
+  and valid-other-model keys at both row positions and prove restoration.
 
-R2 and R3 are confirmed remaining source work in the existing audit path, not
-new features. **This review is not a terminal candidate handback yet.** No new
-productive writer path is requested or added.
+R1–R3 are corrected within the existing audit path, with no new productive
+writer. Resulting exact-SHA native CI and artifact evidence is recorded in
+PR61. After that receipt passes, the source is ready for the separate personal
+gates below; no further feature development is justified before that feedback.
+A terminal source handback is conditional on that exact CI receipt, not this
+source statement alone.
 
 ## Qualified baseline and immutable partner combination
 
@@ -126,7 +132,7 @@ window; the distinct personal tests above remain unperformed.
 
 ## Completion rule
 
-Close R1–R3 with exact native CI and update the own Draft receipt and this review.
+Require R1–R3 exact native CI and update the own Draft qualification receipt.
 Once source is ready for the separate personal gates, stop feature work and
 report terminal source handback to Portfolio through the existing task result;
 Portfolio coordinates pause and any later route. At 8 December 2026 12:39 MEZ,

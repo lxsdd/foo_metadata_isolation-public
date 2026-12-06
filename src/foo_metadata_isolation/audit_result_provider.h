@@ -40,6 +40,19 @@ public:
     std::uint64_t selection_revision() const noexcept { return selection_revision_; }
     std::uint64_t selection_requests() const noexcept { return selection_requests_; }
     void note_selection_request() noexcept { ++selection_requests_; }
+    bool bulk_selection() const noexcept { return bulk_selection_; }
+    bool begin_bulk_selection() noexcept {
+        if (bulk_selection_) return false;
+        bulk_selection_ = true;
+        bulk_changed_ = false;
+        return true;
+    }
+    bool end_bulk_selection() noexcept {
+        bulk_selection_ = false;
+        const bool changed = bulk_changed_;
+        bulk_changed_ = false;
+        return changed;
+    }
     std::uint64_t instance() const noexcept { return instance_; }
     const std::vector<item>& items() const noexcept { return items_; }
     bool available() const noexcept { return hwnd_ && IsWindow(hwnd_); }
@@ -95,6 +108,7 @@ public:
     void selection_changed(const NMLISTVIEW& change) {
         const bool selection_changed = ((change.uNewState ^ change.uOldState) & LVIS_SELECTED) != 0;
         if (selection_changed) ++selection_revision_;
+        if (selection_changed && bulk_selection_) { bulk_changed_ = true; return; }
         if (change.iItem < 0) {
             if (selection_changed && available())
                 UiaRaiseAutomationEvent(this, UIA_Selection_InvalidatedEventId);
@@ -296,6 +310,8 @@ private:
     std::uint64_t generation_ = 0;
     std::uint64_t selection_revision_ = 0;
     std::uint64_t selection_requests_ = 0;
+    bool bulk_selection_ = false;
+    bool bulk_changed_ = false;
 #if defined(FB2K_ENABLE_TEST_PROBES)
     bool test_detaching_ = false;
     std::uint64_t test_focus_requests_ = 0;

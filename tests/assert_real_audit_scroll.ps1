@@ -77,7 +77,23 @@ function Assert-AuditNativeSelectAll {
   $focusItem=[MetadataIsolationWindowLocator]::SendMessage(
     $native,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1))
   foreach($pass in 1..2){
+    $snapshots=[MetadataIsolationWindowLocator]::SendMessage(
+      $Dialog,0x8000+0x65,[IntPtr]::new(13),[IntPtr]::Zero).ToInt64()
+    $editors=[MetadataIsolationWindowLocator]::SendMessage(
+      $Dialog,0x8000+0x65,[IntPtr]::new(14),[IntPtr]::Zero).ToInt64()
+    if($snapshots -lt 1 -or $editors -lt 1){throw 'Bulk selection publication counters unavailable'}
+    if($pass -eq 1){[MetadataIsolationWindowLocator]::ArmActionReentry($Dialog,12)}
     Invoke-AuditNativeSelectAll $Dialog $native $FoobarPid
+    $afterSnapshots=[MetadataIsolationWindowLocator]::SendMessage(
+      $Dialog,0x8000+0x65,[IntPtr]::new(13),[IntPtr]::Zero).ToInt64()
+    $expectedSnapshots=if($pass -eq 1){2}else{0}
+    if($afterSnapshots-$snapshots -ne $expectedSnapshots -or
+       [MetadataIsolationWindowLocator]::SendMessage(
+         $Dialog,0x8000+0x65,[IntPtr]::new(14),[IntPtr]::Zero).ToInt64() -ne $editors -or
+       [MetadataIsolationWindowLocator]::SendMessage(
+         $Dialog,0x8000+0x65,[IntPtr]::new(15),[IntPtr]::Zero).ToInt64() -ne 1){
+      throw 'Native Ctrl+A repeated growing full snapshots or dispatched reentrant copy/Properties'
+    }
     $selected=@($selection.Current.GetSelection())
     if($selected.Count -ne 48 -or [MetadataIsolationWindowLocator]::SendMessage(
          $native,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 48){
@@ -102,6 +118,8 @@ function Assert-AuditNativeSelectAll {
     $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).RemoveFromSelection()
   }
   Write-Host 'PRODUCTION_AUDIT_NATIVE_CTRL_A_48_COMPLETE_IDEMPOTENT=PASS'
+  Write-Host 'PRODUCTION_AUDIT_NATIVE_CTRL_A_BOUNDED_SNAPSHOTS=PASS'
+  Write-Host 'PRODUCTION_AUDIT_NATIVE_CTRL_A_REENTRANT_COMMANDS_REJECTED=PASS'
 }
 
 # Original-host continuation, dot-sourced after the Audit native/MSAA/UIA oracles.

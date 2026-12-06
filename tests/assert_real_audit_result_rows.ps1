@@ -1572,6 +1572,12 @@ function Assert-AuditNativeDetailIdentity {
               $Dialog,0x8000+0x68,[IntPtr]::new($mode),[IntPtr]::new($index)).ToInt64() -ne 1){
             throw 'Native detail fixture could not replace the physical model key'
           }
+          foreach($tipIndex in 0..1){
+            $tip=[MetadataIsolationWindowLocator]::SendMessage(
+              $Dialog,0x8000+0x68,[IntPtr]::new(9),[IntPtr]::new($tipIndex)).ToInt64()
+            $expectedTip=if($tipIndex -eq $index){0}else{1}
+            if($tip -ne $expectedTip){throw 'Native information tip exposed a mismatched physical identity'}
+          }
           & $refreshDetail
           & $assertDetail $count ($index -lt $count)
         } finally {
@@ -1582,6 +1588,12 @@ function Assert-AuditNativeDetailIdentity {
         }
         & $refreshDetail
         & $assertDetail $count $false
+        foreach($tipIndex in 0..1){
+          if([MetadataIsolationWindowLocator]::SendMessage(
+              $Dialog,0x8000+0x68,[IntPtr]::new(9),[IntPtr]::new($tipIndex)).ToInt64() -ne 1){
+            throw 'Restored native information tip did not match its displayed physical row'
+          }
+        }
         $selected=@($selection.Current.GetSelection())
         if($selected.Count -ne $count){throw 'Restored detail lost a selected physical result'}
         for($position=0;$position -lt $count;$position++){
@@ -1602,6 +1614,7 @@ function Assert-AuditNativeDetailIdentity {
   & $refreshDetail
   & $assertDetail 1 $false
   Write-Host 'PRODUCTION_AUDIT_NATIVE_DETAIL_IDENTITY_RECOVERY=PASS'
+  Write-Host 'PRODUCTION_AUDIT_NATIVE_INFORMATION_TIP_IDENTITY_RECOVERY=PASS'
 }
 
 function Get-AuditScanToken {

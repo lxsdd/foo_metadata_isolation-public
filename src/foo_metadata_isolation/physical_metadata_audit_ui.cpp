@@ -229,6 +229,7 @@ std::atomic_int g_audit_probe_resolved_valid{-1};
 std::atomic_int g_audit_probe_cached_valid{-1};
 std::atomic_int g_audit_probe_handles_equal{-1};
 std::atomic_int g_audit_probe_actual_rows{-1};
+std::atomic<std::uint64_t> g_audit_probe_selection_snapshots{0};
 #endif
 
 enum class audit_scope {
@@ -767,6 +768,7 @@ public:
 
     void edit_selected_physical() {
         if (m_scan) return;
+        if (m_result_provider && m_result_provider->bulk_selection()) return;
         if (!result_input_available()) return;
         const auto provider = m_result_provider;
         const auto generation = provider->generation();
@@ -813,6 +815,7 @@ public:
 
     void copy_selected() {
         if (m_scan || !result_input_available()) return;
+        if (m_result_provider->bulk_selection()) return;
         const auto provider = m_result_provider;
         const auto generation = provider->generation();
         const auto revision = provider->selection_revision();
@@ -914,18 +917,34 @@ public:
         // Validate the entire visible model before changing any selection.
         for (int index = 0; index < count; ++index)
             if (!matches(index)) return;
+        if (!provider->begin_bulk_selection()) return;
+        struct bulk_reset {
+            AuditResultList* provider;
+            ~bulk_reset() { if (provider) provider->end_bulk_selection(); }
+            bool finish() {
+                AuditResultList* value = provider;
+                provider = nullptr;
+                return value->end_bulk_selection();
+            }
+        } bulk{provider.Get()};
         for (int index = 0; index < count; ++index) {
-            if (!current() || !matches(index)) return;
+            if (!current() || !matches(index)) break;
             const bool was_selected = ListView_GetItemState(list, index, LVIS_SELECTED) != 0;
             const auto revision = provider->selection_revision();
-            if (!current()) return;
+            if (!current()) break;
             ListView_SetItemState(list, index, LVIS_SELECTED, LVIS_SELECTED);
             // A native notification can rebuild the rows or replace selection.
             // Stop before applying cached indices after either kind of reentry.
             if (!current() ||
-                provider->selection_revision() != revision + (was_selected ? 0 : 1)) return;
+                provider->selection_revision() != revision + (was_selected ? 0 : 1)) break;
         }
-        // Each native LVN_ITEMCHANGED already updates the live detail/button.
+        const bool changed = bulk.finish();
+        // Pin the child provider through callbacks, and never access a deleted
+        // Audit owner. Recreated children publish through their own refresh.
+        if (!provider->available()) return;
+        if (m_result_provider.Get() == provider.Get()) update_edit_enabled();
+        if (changed && provider->available())
+            UiaRaiseAutomationEvent(provider.Get(), UIA_Selection_InvalidatedEventId);
     }
 
     void on_column_click(int column) {
@@ -946,6 +965,9 @@ public:
     }
 
     bool snapshot_selected_models(std::vector<size_t>& selected) const {
+#if defined(FB2K_ENABLE_TEST_PROBES)
+        ++g_audit_probe_selection_snapshots;
+#endif
         selected.clear();
         const auto provider = m_result_provider;
         if (!provider || !provider->available() || provider->window() != m_list) return false;
@@ -1703,6 +1725,12 @@ public:
                                 LVIS_SELECTED, LVIS_SELECTED);
                         return 0;
                     }
+                    if (m_test_action_reentry == 12 && selected) {
+                        m_test_action_reentry = 0;
+                        m_test_bulk_commands_probed = true;
+                        edit_selected_physical();
+                        copy_selected();
+                    }
                     if (focused && (m_test_action_reentry == 10 || m_test_action_reentry == 11)) {
                         const int mode = m_test_action_reentry;
                         m_test_action_reentry = 0;
@@ -1721,7 +1749,7 @@ public:
                         else EnableWindow(m_list, FALSE);
                     }
 #endif
-                    update_edit_enabled();
+                    if (!m_result_provider || !m_result_provider->bulk_selection()) update_edit_enabled();
                     if (m_result_provider)
                         m_result_provider->selection_changed(*reinterpret_cast<NMLISTVIEW*>(header));
                 }
@@ -1729,18 +1757,23 @@ public:
             case LVN_GETINFOTIPW: {
                 auto* tip = reinterpret_cast<NMLVGETINFOTIPW*>(header);
                 if (tip->iItem < 0 || tip->pszText == nullptr || tip->cchTextMax <= 0) return 0;
+                tip->pszText[0] = 0;
+                const auto provider = m_result_provider;
+                if (!provider || !provider->available() || provider->window() != m_list ||
+                    static_cast<size_t>(tip->iItem) >= provider->items().size()) return 0;
+                const auto generation = provider->generation();
                 LVITEMW entry = {};
                 entry.mask = LVIF_PARAM;
                 entry.iItem = tip->iItem;
                 if (!ListView_GetItem(m_list, &entry)) return 0;
-                const size_t row_index = static_cast<size_t>(entry.lParam);
-                if (row_index >= m_rows.size()) return 0;
-                const std::string utf8 = row_tooltip_text(m_rows[row_index]);
-                pfc::stringcvt::string_wide_from_utf8 wide(utf8.c_str());
+                if (!provider->available() || provider->generation() != generation ||
+                    static_cast<size_t>(tip->iItem) >= provider->items().size() ||
+                    provider->items()[static_cast<size_t>(tip->iItem)].model != entry.lParam) return 0;
+                const std::wstring name = provider->items()[static_cast<size_t>(tip->iItem)].name;
                 wcsncpy_s(
                     tip->pszText,
                     static_cast<size_t>(tip->cchTextMax),
-                    static_cast<const wchar_t*>(wide),
+                    name.c_str(),
                     _TRUNCATE);
                 return 0;
             }
@@ -1877,7 +1910,7 @@ public:
                 if (GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, 8) != 4 ||
                     wcscmp(actions, L"true") != 0 ||
                     GetEnvironmentVariableW(L"RUNNER_TEMP", runner_temp, 2) == 0 ||
-                    self->m_scan || self->m_rows.size() != 2 || w_param > 8)
+                    self->m_scan || self->m_rows.size() != 2 || w_param > 9)
                     return 0x10000;
                 if (w_param == 0) return self->m_test_physical_editor_dispatches;
                 if (w_param == 1) return static_cast<LRESULT>(self->m_test_physical_editor_targets);
@@ -1934,6 +1967,21 @@ public:
                     if (selection) SafeArrayDestroy(selection);
                     const LONG count = upper - lower + 1;
                     return valid && count >= 0 && count <= 2 ? count : 0x10000;
+                }
+                if (w_param == 9) {
+                    if (l_param < 0 || l_param > 1 || !self->m_result_provider ||
+                        self->m_result_provider->items().size() != 2) return 0x10000;
+                    wchar_t text[2048] = {};
+                    NMLVGETINFOTIPW tip = {};
+                    tip.hdr.hwndFrom = self->m_list;
+                    tip.hdr.idFrom = IDC_AUDIT_RESULTS;
+                    tip.hdr.code = LVN_GETINFOTIPW;
+                    tip.iItem = static_cast<int>(l_param);
+                    tip.pszText = text;
+                    tip.cchTextMax = 2048;
+                    SendMessageW(window, WM_NOTIFY, IDC_AUDIT_RESULTS, reinterpret_cast<LPARAM>(&tip));
+                    if (!text[0]) return 0;
+                    return self->m_result_provider->items()[static_cast<size_t>(l_param)].name == text ? 1 : 0x10000;
                 }
                 if (w_param == 8) {
                     self->copy_selected(); // Same production handler as native Ctrl+C.
@@ -2059,12 +2107,21 @@ public:
                 ((self->m_rows.size() == 2 &&
                     ((w_param >= 1 && w_param <= 4) || (w_param >= 7 && w_param <= 11))) ||
                  (self->m_rows.size() == 48 && self->m_result_provider &&
-                    (w_param == 0 || w_param == 5 || w_param == 6)))) {
+                    (w_param == 0 || w_param == 5 || w_param == 6 || (w_param >= 12 && w_param <= 15))))) {
                 if (w_param == 0) {
                     SetWindowLongPtrW(window, DWLP_MSGRESULT, static_cast<LRESULT>(
                         self->m_result_provider->test_select_all_keyups() + 1));
                     return TRUE;
                 }
+                if (w_param >= 13) {
+                    const LRESULT value = w_param == 13 ?
+                        static_cast<LRESULT>(g_audit_probe_selection_snapshots.load() + 1) :
+                        w_param == 14 ? static_cast<LRESULT>(self->m_test_physical_editor_dispatches + 1) :
+                        (self->m_test_bulk_commands_probed ? 1 : 0);
+                    SetWindowLongPtrW(window, DWLP_MSGRESULT, value);
+                    return TRUE;
+                }
+                if (w_param == 12) self->m_test_bulk_commands_probed = false;
                 self->m_test_action_reentry = static_cast<int>(w_param);
                 SetWindowLongPtrW(window, DWLP_MSGRESULT, TRUE);
                 return TRUE;
@@ -2202,6 +2259,7 @@ private:
     bool m_close_when_done = false;
     bool m_pending_scan = false;
 #if defined(FB2K_ENABLE_TEST_PROBES)
+    bool m_test_bulk_commands_probed = false;
     bool m_test_hold_scan_completion = false;
     unsigned m_test_scan_completions_held = 0;
     unsigned m_test_scan_progress_accepted = 0;
