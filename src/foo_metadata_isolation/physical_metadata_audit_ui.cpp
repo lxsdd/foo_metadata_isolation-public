@@ -927,6 +927,43 @@ public:
         refresh_list(true);
     }
 
+    bool snapshot_selected_models(std::vector<size_t>& selected) const {
+        selected.clear();
+        const auto provider = m_result_provider;
+        if (!provider || !provider->available() || provider->window() != m_list) return false;
+        const auto generation = provider->generation();
+        const auto revision = provider->selection_revision();
+        const HWND list = m_list;
+        const int expected = ListView_GetSelectedCount(list);
+        const auto current = [&] {
+            return provider->available() && provider->window() == list &&
+                provider->generation() == generation && provider->selection_revision() == revision &&
+                m_result_provider.Get() == provider.Get() && m_list == list &&
+                provider->items().size() == static_cast<size_t>(ListView_GetItemCount(list)) &&
+                ListView_GetSelectedCount(list) == expected &&
+                provider->generation() == generation && provider->selection_revision() == revision;
+        };
+        bool valid = current();
+        int item = -1;
+        while (valid && (item = ListView_GetNextItem(list, item, LVNI_SELECTED)) >= 0) {
+            LVITEMW entry = {};
+            entry.mask = LVIF_PARAM;
+            entry.iItem = item;
+            valid = current() && selected.size() < static_cast<size_t>(expected) &&
+                static_cast<size_t>(item) < provider->items().size() &&
+                ListView_GetItem(list, &entry) && current() &&
+                provider->items()[static_cast<size_t>(item)].model == entry.lParam &&
+                static_cast<size_t>(entry.lParam) < m_rows.size();
+            if (valid) selected.push_back(static_cast<size_t>(entry.lParam));
+        }
+        // Never publish a surviving subset or a retargeted physical model.
+        if (!valid || selected.size() != static_cast<size_t>(expected) || !current()) {
+            selected.clear();
+            return false;
+        }
+        return true;
+    }
+
     void update_accessible_result_detail() {
         // Native ListView rows are exposed via MSAA, but the hosted Windows
         // UIA provider may expose zero ListItem/DataItem children. Mirror the
@@ -936,30 +973,25 @@ public:
         // the host UIA provider does not expose ListView children or an EDIT
         // ValuePattern. Do not claim full UIA/screen-reader qualification.
         if (m_accessible_detail == nullptr || !IsWindow(m_accessible_detail)) return;
-        pfc::string_formatter detail;
+        std::vector<size_t> selected;
+        const bool trusted = snapshot_selected_models(selected);
         const int count = ListView_GetSelectedCount(m_list);
-        if (count == 0) {
+        pfc::string_formatter detail;
+        if (!trusted) {
+            detail << (count > 1 ? "Selected results are unavailable." : "Selected result is unavailable.");
+        } else if (count == 0) {
             detail << "No result selected.";
         } else if (count != 1) {
             detail << count << " results selected. Select one to read its details.";
         } else {
-            const int selected = ListView_GetNextItem(m_list, -1, LVNI_SELECTED);
-            LVITEMW item = {};
-            item.mask = LVIF_PARAM;
-            item.iItem = selected;
-            if (selected < 0 || !ListView_GetItem(m_list, &item) ||
-                static_cast<size_t>(item.lParam) >= m_rows.size()) {
-                detail << "Selected result is unavailable.";
-            } else {
-                const auto& row = m_rows[static_cast<size_t>(item.lParam)];
-                detail << "Selected result: " << physical_audit_status_name(row.status)
-                       << ". File: " << row.file_name.c_str();
-                if (!row.missing_fields.empty())
-                    detail << ". Missing core fields: " << row.missing_fields.c_str();
-                const std::string comparison = cue_comparison_text(row);
-                if (!comparison.empty())
-                    detail << ". Cue comparison: " << comparison.c_str();
-            }
+            const auto& row = m_rows[selected.front()];
+            detail << "Selected result: " << physical_audit_status_name(row.status)
+                   << ". File: " << row.file_name.c_str();
+            if (!row.missing_fields.empty())
+                detail << ". Missing core fields: " << row.missing_fields.c_str();
+            const std::string comparison = cue_comparison_text(row);
+            if (!comparison.empty())
+                detail << ". Cue comparison: " << comparison.c_str();
         }
         pfc::stringcvt::string_wide_from_utf8 wide(detail.c_str());
         if (m_detail_provider) m_detail_provider->set_value(static_cast<const wchar_t*>(wide));
@@ -971,9 +1003,18 @@ public:
     }
 
     void update_edit_enabled() {
-        EnableWindow(
-            GetDlgItem(m_window, IDC_AUDIT_EDIT_PHYSICAL),
-            !m_scan && ListView_GetSelectedCount(m_list) != 0);
+        const auto provider = m_result_provider;
+        std::vector<size_t> selected;
+        const bool trusted = snapshot_selected_models(selected);
+        bool editable = !m_scan && trusted && !selected.empty();
+        for (const size_t index : selected) {
+            if (m_rows[index].target.is_empty() || m_rows[index].target->get_subsong_index() != 0)
+                editable = false;
+        }
+        EnableWindow(GetDlgItem(m_window, IDC_AUDIT_EDIT_PHYSICAL), editable);
+        // The native enable callback can retire this dialog's child provider.
+        if (provider && !provider->available()) return;
+        // Re-read the live selection after the native control-state change.
         update_accessible_result_detail();
     }
 
@@ -1316,39 +1357,9 @@ public:
         }
         std::set<std::string> selected_paths;
         if (preserve_selection) {
-            const auto provider = m_result_provider;
-            const auto generation = provider->generation();
-            const auto revision = provider->selection_revision();
-            const HWND list = m_list;
-            const int expected = ListView_GetSelectedCount(list);
-            const auto current = [&] {
-                return provider->available() && provider->window() == list &&
-                    provider->generation() == generation && provider->selection_revision() == revision &&
-                    m_result_provider.Get() == provider.Get() && m_list == list &&
-                    provider->items().size() == static_cast<size_t>(ListView_GetItemCount(list)) &&
-                    ListView_GetSelectedCount(list) == expected &&
-                    provider->generation() == generation && provider->selection_revision() == revision;
-            };
-            bool valid = current();
-            int captured = 0;
-            int item = -1;
-            while (valid && (item = ListView_GetNextItem(list, item, LVNI_SELECTED)) >= 0) {
-                LVITEMW entry = {};
-                entry.mask = LVIF_PARAM;
-                entry.iItem = item;
-                valid = current() && captured < expected &&
-                    static_cast<size_t>(item) < provider->items().size() &&
-                    ListView_GetItem(list, &entry) && current() &&
-                    provider->items()[static_cast<size_t>(item)].model == entry.lParam &&
-                    static_cast<size_t>(entry.lParam) < m_rows.size();
-                if (valid) {
-                    selected_paths.insert(m_rows[static_cast<size_t>(entry.lParam)].path);
-                    ++captured;
-                }
-            }
-            // Never promote an untrusted native key into a fresh actionable
-            // selection. Keep the complete trusted snapshot or clear it all.
-            if (!valid || captured != expected || !current()) selected_paths.clear();
+            std::vector<size_t> selected;
+            if (snapshot_selected_models(selected))
+                for (const size_t index : selected) selected_paths.insert(m_rows[index].path);
         }
 
         std::vector<size_t> visible;
@@ -1765,7 +1776,7 @@ public:
                 // The hosted ListView may not send every selection-change
                 // notification reliably. Refresh the live selected row when
                 // keyboard/screenreader focus enters the read-only detail.
-                if (HIWORD(w_param) == EN_SETFOCUS) self->update_accessible_result_detail();
+                if (HIWORD(w_param) == EN_SETFOCUS) self->update_edit_enabled();
                 return TRUE;
             case IDC_AUDIT_RESCAN:
                 self->on_start_scan();

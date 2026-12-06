@@ -1502,3 +1502,104 @@ function Assert-AuditRebuildSelectionIdentity {
   Write-Host 'PRODUCTION_AUDIT_REBUILD_TRUSTED_SELECTION_RECOVERY=PASS'
   return ,$rows
 }
+
+function Assert-AuditNativeDetailIdentity {
+  param([IntPtr]$Dialog, $List, $Rows, [int]$FoobarPid)
+  $native=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
+  $detail=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1212)
+  $rescan=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1204)
+  $first=$Rows[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $other=$Rows[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $selection=$List.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+  $ids=@($Rows | ForEach-Object {$_.GetRuntimeId() -join ','})
+  $leaf=[regex]::Match($Rows[0].Current.Name,'track-0[12]\.mp3').Value
+  if([string]::IsNullOrEmpty($leaf)){throw 'Native detail fixture lost physical identity'}
+  $clipboard=[MetadataIsolationAuditKeyboard]::ClipboardSequence()
+  $dispatches=[MetadataIsolationWindowLocator]::SendMessage(
+    $Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+  if($dispatches -lt 0 -or $dispatches -ge 0x10000){
+    throw 'Native detail fixture has no physical-editor counter'
+  }
+  $refreshDetail={
+    # Actual native focus notifications, without selecting another row or
+    # directly calling the detail formatter. Never click the Rescan button.
+    [void][MetadataIsolationWindowLocator]::SendMessage(
+      $Dialog,0x0028,$rescan,[IntPtr]::new(1))
+    [void][MetadataIsolationWindowLocator]::SendMessage(
+      $Dialog,0x0028,$detail,[IntPtr]::new(1))
+    if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $detail){
+      throw 'Native detail control did not receive actual keyboard focus'
+    }
+  }
+  $assertDetail={
+    param([int]$Count,[bool]$Unavailable)
+    $text=[MetadataIsolationWindowLocator]::ReadEditText($detail)
+    $expected=if($Unavailable){
+      if($Count -gt 1){'Selected results are unavailable.'}else{'Selected result is unavailable.'}
+    } elseif($Count -eq 0){'No result selected.'}
+      elseif($Count -eq 2){'2 results selected. Select one to read its details.'}
+      else {$null}
+    if(($null -ne $expected -and $text -cne $expected) -or
+       ($null -eq $expected -and (-not $text.Contains($leaf) -or $text -notmatch 'INCOMPLETE')) -or
+       [MetadataIsolationAuditDetailAccessibility]::GetNativeAccessibleValue($detail) -cne $text -or
+       [MetadataIsolationWindowLocator]::PhysicalEditEnabled($Dialog) -ne ($Count -gt 0 -and -not $Unavailable)){
+      throw 'Native/MSAA detail or physical-editor eligibility trusts a mismatched physical selection'
+    }
+    if([MetadataIsolationWindowLocator]::SendMessage(
+         $native,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne $Count -or
+       [MetadataIsolationAuditKeyboard]::ClipboardSequence() -ne $clipboard -or
+       [MetadataIsolationWindowLocator]::SendMessage(
+         $Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne $dispatches -or
+       [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+      throw 'Read-only detail refresh changed native selection, clipboard or physical-editor dispatch'
+    }
+  }
+  foreach($count in @(0,1,2)){
+    $first.Select()
+    if($count -eq 0){$first.RemoveFromSelection()}
+    elseif($count -eq 2){$other.AddToSelection()}
+    & $refreshDetail
+    & $assertDetail $count $false
+  }
+  Write-Host 'PRODUCTION_AUDIT_NATIVE_DETAIL_TRUSTED_SELECTION=PASS'
+  foreach($count in @(1,2)){
+    foreach($mode in @(3,7)){
+      foreach($index in 0..1){
+        $first.Select()
+        if($count -eq 2){$other.AddToSelection()}
+        try {
+          if([MetadataIsolationWindowLocator]::SendMessage(
+              $Dialog,0x8000+0x68,[IntPtr]::new($mode),[IntPtr]::new($index)).ToInt64() -ne 1){
+            throw 'Native detail fixture could not replace the physical model key'
+          }
+          & $refreshDetail
+          & $assertDetail $count ($index -lt $count)
+        } finally {
+          if([MetadataIsolationWindowLocator]::SendMessage(
+              $Dialog,0x8000+0x68,[IntPtr]::new(4),[IntPtr]::new($index)).ToInt64() -ne 1){
+            throw 'Native detail fixture could not restore the physical model binding'
+          }
+        }
+        & $refreshDetail
+        & $assertDetail $count $false
+        $selected=@($selection.Current.GetSelection())
+        if($selected.Count -ne $count){throw 'Restored detail lost a selected physical result'}
+        for($position=0;$position -lt $count;$position++){
+          if(($selected[$position].GetRuntimeId() -join ',') -cne $ids[$position]){
+            throw 'Native detail refresh changed a selected physical identity'
+          }
+        }
+        for($position=0;$position -lt 2;$position++){
+          if(($Rows[$position].GetRuntimeId() -join ',') -cne $ids[$position]){
+            throw 'Native detail refresh unexpectedly rebuilt the result generation'
+          }
+        }
+      }
+    }
+  }
+  Write-Host 'PRODUCTION_AUDIT_NATIVE_DETAIL_INVALID_IDENTITY_REJECTED=PASS'
+  $first.Select()
+  & $refreshDetail
+  & $assertDetail 1 $false
+  Write-Host 'PRODUCTION_AUDIT_NATIVE_DETAIL_IDENTITY_RECOVERY=PASS'
+}
