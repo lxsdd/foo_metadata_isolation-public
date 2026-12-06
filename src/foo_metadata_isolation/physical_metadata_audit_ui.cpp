@@ -1654,10 +1654,12 @@ public:
                     if (focused && (m_test_action_reentry == 10 || m_test_action_reentry == 11)) {
                         const int mode = m_test_action_reentry;
                         m_test_action_reentry = 0;
-                        if (mode == 10)
+                        if (mode == 10) {
                             ListView_SetItemState(m_list, ListView_GetItemCount(m_list) - 1,
                                 LVIS_FOCUSED, LVIS_FOCUSED);
-                        else ::SetFocus(m_accessible_detail);
+                        } else {
+                            ::SetFocus(m_accessible_detail);
+                        }
                         return 0;
                     }
                     if (deselected && (m_test_action_reentry == 3 || m_test_action_reentry == 4)) {
