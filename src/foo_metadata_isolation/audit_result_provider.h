@@ -437,8 +437,13 @@ public:
         status = action_status();
         if (FAILED(status)) return status;
         ListView_SetItemState(list, index_, LVIS_FOCUSED, LVIS_FOCUSED);
-        // Native notifications can rebuild, hide or disable the input target.
-        return action_status();
+        // Native notifications can rebuild, hide or disable the input target,
+        // or move focus to another live row/control without changing generation.
+        status = action_status();
+        if (FAILED(status)) return status;
+        return owner_->has_native_keyboard_focus() &&
+            ListView_GetNextItem(list, -1, LVNI_FOCUSED) == index_ ?
+            S_OK : UIA_E_INVALIDOPERATION;
     }
     IFACEMETHODIMP get_FragmentRoot(IRawElementProviderFragmentRoot** result) override {
         if (!result) return E_POINTER;

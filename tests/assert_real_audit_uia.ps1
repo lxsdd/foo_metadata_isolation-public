@@ -799,6 +799,7 @@ Assert-AuditUiaDisabledActions $window $uiList $pair
 Assert-AuditUiaHiddenActions $window $uiList $pair
 Assert-AuditUiaEligibilityReentry $window $uiList $pair
 Assert-AuditSelectionIntentReentry $window $uiList $pair $FoobarPid
+Assert-AuditFocusPostimage $window $uiList $pair $FoobarPid
 Assert-AuditNativeInputEligibility $window $uiList $pair $FoobarPid
 Assert-AuditUiaSelectionSnapshot $window $uiList $pair $FoobarPid
 Assert-AuditUiaRootVisibility $window $uiList $pair $FoobarPid

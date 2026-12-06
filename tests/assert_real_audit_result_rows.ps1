@@ -1311,3 +1311,97 @@ function Assert-AuditSelectionIntentReentry {
   Assert-AuditUiaSelection $Dialog $Rows[0] $leaf
   Write-Host 'PRODUCTION_AUDIT_UIA_SELECTION_LATEST_INTENT_RECOVERY=PASS'
 }
+
+function Assert-AuditFocusPostimage {
+  param([IntPtr]$Dialog, $List, $Rows, [int]$FoobarPid)
+  $native=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1203)
+  $detail=[MetadataIsolationWindowLocator]::GetDlgItem($Dialog,1212)
+  $first=$Rows[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $selection=$List.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+  $ids=@($Rows | ForEach-Object {$_.GetRuntimeId() -join ','})
+  $clipboard=[MetadataIsolationAuditKeyboard]::ClipboardSequence()
+  $dispatches=[MetadataIsolationWindowLocator]::SendMessage(
+    $Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()
+  if($dispatches -lt 0 -or $dispatches -ge 0x10000){
+    throw 'Original focus postimage fixture has no physical-editor counter'
+  }
+  foreach($route in @('COM','UIA')){
+    foreach($mode in @(10,11)){
+      foreach($interrupt in @($false,$true)){
+        $first.Select()
+        $Rows[1].SetFocus()
+        [void][MetadataIsolationWindowLocator]::SendMessage(
+          $Dialog,0x0028,$detail,[IntPtr]::new(1))
+        $text=[MetadataIsolationWindowLocator]::ReadEditText($detail)
+        if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $detail -or
+           [MetadataIsolationWindowLocator]::SendMessage(
+             $native,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1)).ToInt64() -ne 1){
+          throw 'Native focus fixture did not prepare a distinct focused row/control'
+        }
+        if($interrupt){[MetadataIsolationWindowLocator]::ArmActionReentry($Dialog,$mode)}
+        if($route -eq 'COM'){
+          $actual=[MetadataIsolationWindowLocator]::SendMessage(
+            $Dialog,0x8000+0x67,[IntPtr]::new(4),[IntPtr]::Zero).ToInt64()
+          $expected=if($interrupt){1}else{0}
+          if($actual -ne $expected){
+            throw "Original COM focus result differs: mode=$mode; actual=$actual; expected=$expected"
+          }
+        } elseif($interrupt){
+          $rejected=$false
+          try {$Rows[0].SetFocus()}
+          catch {
+            $errorValue=$_.Exception
+            while($null -ne $errorValue){
+              if($errorValue.HResult -eq -2146233079){$rejected=$true;break}
+              $errorValue=$errorValue.InnerException
+            }
+            if(-not $rejected){throw}
+          }
+          if(-not $rejected){throw 'UIA reported success after native focus was superseded'}
+        } else {$Rows[0].SetFocus()}
+        $expectedItem=if($interrupt -and $mode -eq 10){1}else{0}
+        $expectedWindow=if($interrupt -and $mode -eq 11){$detail}else{$native}
+        if([MetadataIsolationAuditKeyboard]::FocusedControl($Dialog) -ne $expectedWindow -or
+           [MetadataIsolationWindowLocator]::SendMessage(
+             $native,0x100C,[IntPtr]::new(-1),[IntPtr]::new(1)).ToInt64() -ne $expectedItem){
+          throw 'Focus command continued after a callback moved the actual native focus'
+        }
+        if($expectedWindow -eq $native){
+          if(-not (Test-AuditUiaNativeFocusAgreement $Dialog $List $Rows) -or
+             -not $Rows[$expectedItem].Current.HasKeyboardFocus){
+            throw 'UIA focus disagrees with the exact native physical row after callback'
+          }
+        } elseif($List.Current.HasKeyboardFocus -or $Rows[0].Current.HasKeyboardFocus -or
+                 $Rows[1].Current.HasKeyboardFocus){
+          throw 'Interrupted focus retained an input claim after focus moved to native detail'
+        }
+        $selected=@($selection.Current.GetSelection())
+        if($selected.Count -ne 1 -or
+           ($selected[0].GetRuntimeId() -join ',') -cne $ids[0] -or
+           [MetadataIsolationWindowLocator]::SendMessage(
+             $native,0x1032,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1 -or
+           [MetadataIsolationWindowLocator]::ReadEditText($detail) -cne $text){
+          throw 'Read-only focus changed the selected physical target or native detail'
+        }
+        for($index=0;$index -lt 2;$index++){
+          if(($Rows[$index].GetRuntimeId() -join ',') -cne $ids[$index]){
+            throw 'Same-generation focus callback unexpectedly rebuilt a physical row'
+          }
+        }
+        if([MetadataIsolationAuditKeyboard]::ClipboardSequence() -ne $clipboard -or
+           [MetadataIsolationWindowLocator]::SendMessage(
+             $Dialog,0x8000+0x68,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne $dispatches -or
+           [MetadataIsolationWindowLocator]::FindProperties($FoobarPid) -ne [IntPtr]::Zero){
+          throw 'Focus callback copied data or dispatched a physical editor'
+        }
+      }
+    }
+    Write-Host ("PRODUCTION_AUDIT_UIA_FOCUS_POSTIMAGE_"+$route+"=PASS")
+  }
+  $Rows[0].SetFocus()
+  if(-not (Test-AuditUiaNativeFocusAgreement $Dialog $List $Rows) -or
+     -not $Rows[0].Current.HasKeyboardFocus){
+    throw 'Fresh explicit UIA row focus failed to recover after interrupted callbacks'
+  }
+  Write-Host 'PRODUCTION_AUDIT_UIA_FOCUS_POSTIMAGE_RECOVERY=PASS'
+}
