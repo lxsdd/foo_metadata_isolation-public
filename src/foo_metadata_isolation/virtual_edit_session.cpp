@@ -86,6 +86,171 @@ struct projection_benchmark_metrics {
 };
 #endif
 
+// R4: SDK locks serialize cooperating foobar writers. The native recovery
+// handles additionally deny rename/delete and competing writes during restore.
+struct recovery_identity {
+    DWORD volume = 0, high = 0, low = 0;
+    bool operator==(const recovery_identity& other) const noexcept {
+        return volume == other.volume && high == other.high && low == other.low;
+    }
+    bool operator!=(const recovery_identity& other) const noexcept { return !(*this == other); }
+};
+
+class recovery_handle {
+public:
+    recovery_handle(const std::string& native, DWORD access, DWORD share,
+        DWORD disposition = OPEN_EXISTING, DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT) {
+        pfc::stringcvt::string_wide_from_utf8 wide(native.c_str());
+        handle_ = CreateFileW(wide, access, share, nullptr, disposition, flags, nullptr);
+        if (handle_ == INVALID_HANDLE_VALUE) throw exception_win32(GetLastError());
+    }
+    ~recovery_handle() { CloseHandle(handle_); }
+    recovery_handle(const recovery_handle&) = delete;
+    recovery_handle& operator=(const recovery_handle&) = delete;
+    HANDLE get() const noexcept { return handle_; }
+private:
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+};
+
+BY_HANDLE_FILE_INFORMATION recovery_info(HANDLE handle, bool directory = false) {
+    BY_HANDLE_FILE_INFORMATION info = {};
+    if (!GetFileInformationByHandle(handle, &info)) throw exception_win32(GetLastError());
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+        ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) != directory ||
+        (info.nFileIndexHigh == 0 && info.nFileIndexLow == 0))
+        throw pfc::exception("Recovery identity is not a verified local object");
+    return info;
+}
+
+recovery_identity recovery_id(const BY_HANDLE_FILE_INFORMATION& info) noexcept {
+    return {info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow};
+}
+
+BY_HANDLE_FILE_INFORMATION recovery_path_info(const std::string& native, bool directory = false) {
+    recovery_handle handle(native, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | (directory ? FILE_FLAG_BACKUP_SEMANTICS : 0));
+    return recovery_info(handle.get(), directory);
+}
+
+std::string recovery_native_path(const std::string& path) {
+    pfc::string8 native;
+    if (!filesystem::g_get_native_path(path.c_str(), native))
+        throw pfc::exception("Recovery object has no local native path");
+    return native.c_str();
+}
+
+void recovery_rewind(HANDLE file) {
+    LARGE_INTEGER zero = {};
+    if (!SetFilePointerEx(file, zero, nullptr, FILE_BEGIN)) throw exception_win32(GetLastError());
+}
+
+DWORD recovery_read(HANDLE file, void* buffer, DWORD size) {
+    DWORD count = 0;
+    if (!ReadFile(file, buffer, size, &count, nullptr)) throw exception_win32(GetLastError());
+    return count;
+}
+
+void recovery_write(HANDLE file, const void* buffer, DWORD size) {
+    DWORD count = 0;
+    if (!WriteFile(file, buffer, size, &count, nullptr) || count != size)
+        throw pfc::exception("Recovery write did not complete");
+}
+
+void recovery_flush(HANDLE file) {
+    if (!FlushFileBuffers(file)) throw exception_win32(GetLastError());
+}
+
+hasher_md5_result recovery_fingerprint(HANDLE file) {
+    recovery_rewind(file);
+    hasher_md5::ptr hasher = hasher_md5::get();
+    hasher_md5_state state;
+    hasher->initialize(state);
+    std::vector<unsigned char> buffer(1024 * 1024);
+    for (;;) {
+        const DWORD count = recovery_read(file, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (count == 0) break;
+        hasher->process(state, buffer.data(), count);
+    }
+    return hasher->get_result(state);
+}
+
+bool recovery_equal_bytes(HANDLE left, HANDLE right) {
+    recovery_rewind(left);
+    recovery_rewind(right);
+    std::vector<unsigned char> a(1024 * 1024), b(a.size());
+    for (;;) {
+        const DWORD n = recovery_read(left, a.data(), static_cast<DWORD>(a.size()));
+        const DWORD m = recovery_read(right, b.data(), static_cast<DWORD>(b.size()));
+        if (n != m || std::memcmp(a.data(), b.data(), n) != 0) return false;
+        if (n == 0) return true;
+    }
+}
+
+void recovery_copy_bytes(HANDLE from, HANDLE to) {
+    recovery_rewind(from);
+    recovery_rewind(to);
+    std::vector<unsigned char> buffer(1024 * 1024);
+    for (;;) {
+        const DWORD count = recovery_read(from, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (count == 0) break;
+        recovery_write(to, buffer.data(), count);
+    }
+    if (!SetEndOfFile(to)) throw exception_win32(GetLastError());
+    recovery_flush(to);
+}
+
+std::string recovery_digest_text(const hasher_md5_result& value) {
+    static const char digits[] = "0123456789abcdef";
+    const auto* bytes = reinterpret_cast<const unsigned char*>(&value);
+    std::string output;
+    for (size_t i = 0; i < sizeof(value); ++i) {
+        output += digits[bytes[i] >> 4];
+        output += digits[bytes[i] & 15];
+    }
+    return output;
+}
+
+struct recovery_worker_scope {
+    std::atomic_bool& flag;
+    explicit recovery_worker_scope(std::atomic_bool& value) : flag(value) { flag.store(true); }
+    ~recovery_worker_scope() { flag.store(false); }
+};
+
+#if defined(FB2K_ENABLE_TEST_PROBES)
+// Faults are compiled out of shipping components and scoped to the existing
+// disposable runner's explicit R4 test root.
+bool recovery_test_path_allowed(const std::string& native) {
+    char actions[8] = {}, runner[8192] = {}, root[8192] = {};
+    const DWORD n = GetEnvironmentVariableA("RUNNER_TEMP", runner, sizeof(runner));
+    const DWORD m = GetEnvironmentVariableA("MI_R4_QA_ROOT", root, sizeof(root));
+    if (GetEnvironmentVariableA("GITHUB_ACTIONS", actions, sizeof(actions)) == 0 ||
+        std::strcmp(actions, "true") != 0 || !n || n >= sizeof(runner) ||
+        !m || m >= sizeof(root)) return false;
+    const std::string prefix = std::string(runner) + "\\mi-virtual-write-";
+    const std::string owned = std::string(root) + "\\";
+    return owned.size() > prefix.size() && _strnicmp(owned.c_str(), prefix.c_str(), prefix.size()) == 0 &&
+        native.size() > owned.size() && _strnicmp(native.c_str(), owned.c_str(), owned.size()) == 0;
+}
+void recovery_test_damage(HANDLE file) {
+    recovery_rewind(file);
+    const unsigned char marker = 0x58; // synthetic MP3/ID3 fixture only
+    recovery_write(file, &marker, 1);
+    recovery_flush(file);
+}
+void recovery_test_damage_file(const std::string& native) {
+    recovery_handle file(native, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ);
+    recovery_test_damage(file.get());
+}
+void recovery_test_rebind(const std::string& native) {
+    const std::string saved_native = native + ".qa-original";
+    pfc::stringcvt::string_wide_from_utf8 path(native.c_str());
+    pfc::stringcvt::string_wide_from_utf8 saved(saved_native.c_str());
+    if (!MoveFileW(path, saved)) throw exception_win32(GetLastError());
+    if (!CopyFileW(saved, path, TRUE)) throw exception_win32(GetLastError());
+}
+#endif
+
 struct source_document {
     std::string path;
     std::string native_path;
@@ -101,6 +266,13 @@ struct source_document {
     std::string shadow_path;
     std::string backup_path;
     std::string backup_native_path;
+    recovery_identity source_id, backup_id, install_id;
+    std::string install_native_path;
+    FILETIME original_write_time = {}, installed_write_time = {};
+    bool installed_stamp_known = false;
+    hasher_md5_result install_fingerprint = hasher_md5_result::null();
+    bool mutation_attempted = false;
+    bool recovery_verified = false;
     std::map<unsigned, unsigned> track_number_after;
     raw_cuesheet_storage_kind storage = raw_cuesheet_storage_kind::id3v2;
     bool changed = false;
@@ -281,14 +453,6 @@ native_storage_usage query_native_storage_usage(const char* canonical) {
     return output;
 }
 #endif
-
-void copy_file_overwrite_native(const std::string& from, const std::string& to) {
-    pfc::stringcvt::string_wide_from_utf8 from_wide(from.c_str());
-    pfc::stringcvt::string_wide_from_utf8 to_wide(to.c_str());
-    if (!CopyFileW(from_wide, to_wide, FALSE)) {
-        throw exception_win32(GetLastError());
-    }
-}
 
 void append_value_list(
     pfc::string_base& output,
@@ -545,6 +709,22 @@ public:
         m_diagnostic_fail_after_first_install = value;
     }
 
+    void diagnostic_recovery_fault(recovery_test_fault value) { m_recovery_fault = value; }
+
+    void append_recovery_diagnostic(pfc::string_base& output) const {
+        size_t attempted = 0, restored = 0;
+        for (const auto& doc : m_documents) {
+            if (doc.mutation_attempted) ++attempted;
+            if (doc.recovery_verified) ++restored;
+        }
+        pfc::string_formatter report;
+        report << "r4_attempted=" << attempted << "\nr4_restored=" << restored
+               << "\nr4_recovery_required=" << (recovery_required() ? "true" : "false")
+               << "\nr4_cleanup_retained=" << (!m_directory.empty() ? "true" : "false") << "\n";
+        if (!m_directory.empty()) report << "r4_recovery_directory=" << recovery_directory().c_str() << "\n";
+        output.add_string(report.c_str());
+    }
+
     void diagnostic_apply_supported_changes(bool value) {
         m_apply_supported_changes = value;
     }
@@ -600,6 +780,7 @@ public:
             if (m_selection.get_count() == 0) throw pfc::exception("Selection is empty");
             stage = "creating temporary session directory";
             m_directory = make_session_directory();
+            m_directory_id = recovery_id(recovery_path_info(recovery_native_path(m_directory), true));
             status.set_progress(0, m_selection.get_count());
 
             size_t output_index = 0;
@@ -735,6 +916,7 @@ public:
         try {
             if (requests.empty()) throw pfc::exception("Timing request is empty");
             m_directory = make_session_directory();
+            m_directory_id = recovery_id(recovery_path_info(recovery_native_path(m_directory), true));
             std::vector<std::vector<cue_timing_edit>> edits;
             status.set_progress(0, requests.size());
             for (size_t request_index = 0; request_index < requests.size(); ++request_index) {
@@ -1703,11 +1885,23 @@ public:
     const char* primary_reason() const { return m_primary_reason.c_str(); }
     bool originals_touched() const { return m_originals_touched; }
     bool rollback_succeeded() const {
-        return m_rollback_attempted && !m_rollback_failed;
+        return m_rollback_attempted && !m_rollback_failed &&
+            std::all_of(m_documents.begin(), m_documents.end(), [](const source_document& doc) {
+                return !doc.mutation_attempted || doc.recovery_verified;
+            });
     }
     bool rollback_failed() const { return m_rollback_failed; }
+    bool recovery_required() const {
+        return m_rollback_failed || (m_originals_touched && !m_finalized && !rollback_succeeded());
+    }
+    std::string recovery_directory() const {
+        try { return recovery_native_path(m_directory); } catch (...) { return m_directory; }
+    }
 
     void commit(threaded_process_status& status, abort_callback& abort) {
+        // A session owns exactly one commit attempt; never reset uncertain recovery.
+        if (m_commit_started.exchange(true)) return;
+        recovery_worker_scope running(m_recovery_worker_active);
         const auto runtime_commit_begin = runtime_clock::now();
         m_log.verbose(
             "commit.begin",
@@ -1718,6 +1912,7 @@ public:
 #endif
         m_error.clear();
         m_originals_touched = false;
+        m_finalized = false;
         m_rollback_attempted = false;
         m_rollback_failed = false;
         std::string stage = "validating commit state";
@@ -1750,6 +1945,15 @@ public:
                     m_documents[index].path.c_str(), abort));
             }
 
+#if defined(FB2K_ENABLE_TEST_PROBES)
+            if (m_recovery_fault != recovery_test_fault::none) {
+                if (!recovery_test_path_allowed(recovery_native_path(m_directory)))
+                    throw pfc::exception("R4 fault probe refused a non-runner session");
+                for (const auto& doc : m_documents)
+                    if (!recovery_test_path_allowed(doc.native_path))
+                        throw pfc::exception("R4 fault probe refused a non-runner source");
+            }
+#endif
             // Revalidate every source before the first original is touched.
             stage = "revalidating original sources";
             for (size_t index : order) validate_unchanged(m_documents[index], abort);
@@ -1778,9 +1982,23 @@ public:
 #if defined(FB2K_ENABLE_TEST_PROBES)
                 benchmark_begin = benchmark_clock::now();
 #endif
-                filesystem::g_copy(document.path.c_str(), document.backup_path.c_str(), abort);
-                if (fingerprint_file(document.backup_path.c_str(), abort) != document.fingerprint) {
-                    throw pfc::exception("Recovery copy differs from the revalidated original source");
+                abort.check();
+                document.backup_native_path = recovery_native_path(document.backup_path);
+                {
+                    recovery_handle original(document.native_path, GENERIC_READ, FILE_SHARE_READ);
+                    if (recovery_id(recovery_info(original.get())) != document.source_id ||
+                        recovery_fingerprint(original.get()) != document.fingerprint)
+                        throw pfc::exception("Recovery source changed before backup");
+                    // Create-new and pin the created handle: never adopt a foreign backup.
+                    recovery_handle backup_file(document.backup_native_path,
+                        GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, CREATE_NEW, FILE_FLAG_WRITE_THROUGH);
+                    document.backup_id = recovery_id(recovery_info(backup_file.get()));
+                    if (document.backup_id == document.source_id)
+                        throw pfc::exception("Recovery backup aliases the original");
+                    recovery_copy_bytes(original.get(), backup_file.get());
+                    if (recovery_fingerprint(backup_file.get()) != document.fingerprint ||
+                        !recovery_equal_bytes(original.get(), backup_file.get()))
+                        throw pfc::exception("Recovery copy differs from the revalidated original source");
                 }
                 const uint64_t backup_us = runtime_elapsed_us(runtime_phase_begin);
                 m_timing.backup_us += backup_us;
@@ -1794,11 +2012,7 @@ public:
 #if defined(FB2K_ENABLE_TEST_PROBES)
                 m_benchmark.commit_backup_us += elapsed_microseconds(benchmark_begin);
 #endif
-                pfc::string8 native;
-                if (!filesystem::g_get_native_path(document.backup_path.c_str(), native)) {
-                    throw pfc::exception("Recovery copy has no native path");
-                }
-                document.backup_native_path = native.c_str();
+
             }
 
             size_t completed = 0;
@@ -1857,6 +2071,7 @@ public:
                     stage = "revalidating source immediately before installation for " + document.path;
                     runtime_phase_begin = runtime_clock::now();
                     validate_unchanged(document, fb2k::noAbort);
+                    validate_recovery_backup(document);
                     m_timing.stale_check_us += runtime_elapsed_us(runtime_phase_begin);
                     m_log.verbose(
                         "stale.check",
@@ -1869,10 +2084,43 @@ public:
 #if defined(FB2K_ENABLE_TEST_PROBES)
                     benchmark_begin = benchmark_clock::now();
 #endif
-                    // Mark this conservatively before the overwrite: a failed
-                    // native copy may already have modified its destination.
-                    m_originals_touched = true;
-                    copy_file_overwrite_native(patched_native.c_str(), document.native_path);
+                    // Install through the same verified target handle, not a
+                    // later path-based overwrite that could hit a rebound file.
+                    document.install_fingerprint = staged_fingerprint;
+                    document.install_native_path = patched_native.c_str();
+                    {
+                        recovery_handle backup(document.backup_native_path, GENERIC_READ, FILE_SHARE_READ);
+                        recovery_handle patch(document.install_native_path, GENERIC_READ, FILE_SHARE_READ);
+                        recovery_handle target(document.native_path,
+                            GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ);
+                        document.install_id = recovery_id(recovery_info(patch.get()));
+                        if (document.install_id == document.source_id ||
+                            document.install_id == document.backup_id ||
+                            recovery_id(recovery_info(backup.get())) != document.backup_id ||
+                            recovery_id(recovery_info(target.get())) != document.source_id ||
+                            recovery_fingerprint(backup.get()) != document.fingerprint ||
+                            recovery_fingerprint(patch.get()) != staged_fingerprint ||
+                            !recovery_equal_bytes(backup.get(), target.get()))
+                            throw pfc::exception("Installation recovery witnesses changed");
+                        // The private intent is durable before a possible partial write.
+                        persist_recovery_intent(document, index);
+                        document.mutation_attempted = true;
+                        m_originals_touched = true;
+#if defined(FB2K_ENABLE_TEST_PROBES)
+                        if (m_recovery_fault == recovery_test_fault::partial_install && completed == 0) {
+                            recovery_test_damage(target.get());
+                            throw pfc::exception("TEST-PROBE partial install");
+                        }
+#endif
+                        recovery_copy_bytes(patch.get(), target.get());
+                        if (!recovery_equal_bytes(patch.get(), target.get()))
+                            throw pfc::exception("Installed bytes differ from validated staging");
+                    }
+                    const auto installed = recovery_path_info(document.native_path);
+                    if (recovery_id(installed) != document.source_id)
+                        throw pfc::exception("Installed target identity changed");
+                    document.installed_write_time = installed.ftLastWriteTime;
+                    document.installed_stamp_known = true;
                     const uint64_t install_us = runtime_elapsed_us(runtime_phase_begin);
                     m_timing.install_us += install_us;
                     m_log.verbose(
@@ -1917,6 +2165,8 @@ public:
 #endif
                     ++completed;
 #if defined(FB2K_ENABLE_TEST_PROBES)
+                    if (completed == 1 && m_recovery_fault == recovery_test_fault::foreign_target)
+                        recovery_test_rebind(document.native_path);
                     if (m_diagnostic_fail_after_first_install && completed == 1) {
                         throw pfc::exception(
                             "TEST-PROBE injected failure after first installed document");
@@ -1966,6 +2216,9 @@ public:
     bool committed() const { return m_committed; }
 
     bool finalize_after_commit() {
+        if (!m_committed) return false;
+        if (m_finalize_started.exchange(true)) return m_finalized;
+        recovery_worker_scope running(m_recovery_worker_active);
         struct playlist_replacement {
             size_t playlist = 0;
             size_t item = 0;
@@ -1976,6 +2229,17 @@ public:
         std::vector<playlist_replacement> replacements;
         size_t applied = 0;
         try {
+#if defined(FB2K_ENABLE_TEST_PROBES)
+            if (m_recovery_fault == recovery_test_fault::finalize_changed ||
+                m_recovery_fault == recovery_test_fault::finalize_failure) {
+                if (m_recovery_fault == recovery_test_fault::finalize_changed) {
+                    for (const auto& doc : m_documents) {
+                        if (doc.mutation_attempted) { recovery_test_damage_file(doc.native_path); break; }
+                    }
+                }
+                throw pfc::exception("TEST-PROBE finalization failure after original locks released");
+            }
+#endif
             playlist_manager::ptr playlists = playlist_manager::get();
             const size_t playlist_count = playlists->get_playlist_count();
             for (size_t playlist = 0; playlist < playlist_count; ++playlist) {
@@ -2048,25 +2312,55 @@ public:
                     log_count("playlist_replacements", replacements.size()),
                     log_count("reload_handles", reload.get_count()),
                 });
+            m_finalized = true;
             return true;
         } catch (const std::exception& error) {
-            playlist_manager::ptr playlists = playlist_manager::get();
-            while (applied > 0) {
-                --applied;
-                const auto& replacement = replacements[applied];
-                if (!playlists->playlist_replace_item(
-                        replacement.playlist,
-                        replacement.item,
-                        replacement.before)) {
-                    m_rollback_failed = true;
-                    m_log.critical(
-                        "rollback.playlist_handle",
-                        {log_token("reason", "ROLLBACK_FAILED")});
+            try {
+                playlist_manager::ptr playlists = playlist_manager::get();
+                while (applied > 0) {
+                    --applied;
+                    const auto& replacement = replacements[applied];
+                    // Do not undo a playlist slot that no longer contains our own replacement.
+                    if (replacement.playlist >= playlists->get_playlist_count() ||
+                        replacement.item >= playlists->playlist_get_item_count(replacement.playlist) ||
+                        playlists->playlist_get_item_handle(replacement.playlist, replacement.item) != replacement.after ||
+                        !playlists->playlist_replace_item(
+                            replacement.playlist,
+                            replacement.item,
+                            replacement.before)) {
+                        m_rollback_failed = true;
+                        m_log.critical("rollback.playlist_handle",
+                            {log_token("reason", "ROLLBACK_FAILED")});
+                    }
                 }
+            } catch (...) {
+                m_rollback_failed = true;
+                m_log.critical("rollback.playlist_handle", {log_token("reason", "ROLLBACK_FAILED")});
             }
-            std::vector<size_t> order(m_documents.size());
-            for (size_t index = 0; index < order.size(); ++index) order[index] = index;
-            rollback_from_backups(order);
+            // The commit worker's locks have expired. Reacquire only attempted
+            // targets on a cancellable worker, never hold SDK locks across UI.
+            std::vector<size_t> order;
+            for (size_t index = 0; index < m_documents.size(); ++index)
+                if (m_documents[index].mutation_attempted) order.push_back(index);
+            std::sort(order.begin(), order.end(), [this](size_t a, size_t b) {
+                return metadb::path_compare(m_documents[a].path.c_str(), m_documents[b].path.c_str()) < 0;
+            });
+            try {
+                auto worker = threaded_process_callback_lambda::create(
+                    [this, order](threaded_process_status&, abort_callback& abort) {
+                        try {
+                            std::vector<file_lock_ptr> locks;
+                            for (size_t index : order)
+                                locks.push_back(file_lock_manager::get()->acquire_write(
+                                    m_documents[index].path.c_str(), abort));
+                            m_log.standard("rollback.locks_reacquired", {log_count("documents", order.size())});
+                            rollback_from_backups(order);
+                        } catch (...) { m_rollback_failed = true; }
+                    });
+                if (!threaded_process::g_run_modal(worker,
+                        threaded_process::flag_show_abort | threaded_process::flag_show_progress,
+                        core_api::get_main_window(), "Recovering virtual metadata")) m_rollback_failed = true;
+            } catch (...) { m_rollback_failed = true; }
             m_committed = false;
             note_blocking(m_rollback_failed ? "ROLLBACK_FAILED" : "FINALIZATION_FAILED");
             m_log.standard(
@@ -2081,13 +2375,23 @@ public:
     }
 
     void cleanup() {
-        if (m_directory.empty()) return;
+        if (m_recovery_worker_active.load() || m_directory.empty()) return;
         const auto cleanup_begin = runtime_clock::now();
         for (const auto& document : m_documents) {
             if (!document.shadow_path.empty()) {
                 unregister_virtual_shadow_path(document.shadow_path);
             }
         }
+        // The destructor, discard and shutdown all use this same decision.
+        if (recovery_required()) {
+            if (!m_cleanup_retained) {
+                m_log.critical("cleanup.retained", {log_token("reason", "RECOVERY_REQUIRED")});
+                m_cleanup_retained = true;
+            }
+            return;
+        }
+        if (recovery_id(recovery_path_info(recovery_native_path(m_directory), true)) != m_directory_id)
+            throw pfc::exception("Temporary directory identity changed; refusing cleanup");
         filesystem::g_remove_object_recur(m_directory.c_str(), fb2k::noAbort);
         m_directory.clear();
         m_timing.cleanup_us += runtime_elapsed_us(cleanup_begin);
@@ -2277,8 +2581,16 @@ private:
     }
 
     size_t find_or_add_document(const char* canonical, abort_callback& abort) {
+        const std::string native = recovery_native_path(canonical);
+        const auto initial = recovery_path_info(native);
+        const auto identity = recovery_id(initial);
         for (size_t index = 0; index < m_documents.size(); ++index) {
+            if (m_documents[index].source_id == identity &&
+                !same_path(m_documents[index].path.c_str(), canonical))
+                throw pfc::exception("Aliased virtual source would create a duplicate recovery target");
             if (same_path(m_documents[index].path.c_str(), canonical)) {
+                if (m_documents[index].source_id != identity)
+                    throw pfc::exception("Virtual source identity changed during selection");
                 m_log.verbose(
                     "source.cache_hit",
                     {log_count("document", index + 1)});
@@ -2299,13 +2611,11 @@ private:
         if (cue_index == SIZE_MAX || snapshot.info.meta_enum_value_count(cue_index) != 1) {
             throw pfc::exception("Physical source does not contain exactly one raw CUESHEET value");
         }
-        pfc::string8 native;
-        if (!filesystem::g_get_native_path(canonical, native)) {
-            throw pfc::exception("Source has no local native path");
-        }
         source_document document;
         document.path = canonical;
-        document.native_path = native.c_str();
+        document.native_path = native;
+        document.source_id = identity;
+        document.original_write_time = initial.ftLastWriteTime;
         document.stats = snapshot.stats;
         runtime_phase_begin = runtime_clock::now();
 #if defined(FB2K_ENABLE_TEST_PROBES)
@@ -2345,6 +2655,8 @@ private:
 #if defined(FB2K_ENABLE_TEST_PROBES)
         m_benchmark.storage_inspection_us += elapsed_microseconds(benchmark_begin);
 #endif
+        if (recovery_id(recovery_path_info(native)) != identity)
+            throw pfc::exception("Virtual source identity changed while capturing its preimage");
         m_documents.push_back(std::move(document));
         m_timing.source_analysis_us += runtime_elapsed_us(runtime_source_begin);
         m_log.verbose(
@@ -2362,7 +2674,8 @@ private:
 
     void validate_unchanged(const source_document& document, abort_callback& abort) const {
         const file_snapshot current = read_physical_snapshot(document.path.c_str(), abort);
-        if (current.stats != document.stats ||
+        if (recovery_id(recovery_path_info(document.native_path)) != document.source_id ||
+            current.stats != document.stats ||
             current.info.get_replaygain() != document.physical_before.get_replaygain() ||
             !file_info::g_is_meta_equal(current.info, document.physical_before) ||
             fingerprint_file(document.path.c_str(), abort) != document.fingerprint) {
@@ -2377,47 +2690,137 @@ private:
         }
     }
 
+    void validate_recovery_backup(const source_document& doc) const {
+        recovery_handle backup(doc.backup_native_path, GENERIC_READ, FILE_SHARE_READ);
+        if (recovery_id(recovery_info(backup.get())) != doc.backup_id ||
+            recovery_fingerprint(backup.get()) != doc.fingerprint)
+            throw pfc::exception("Recovery backup ownership or content changed");
+    }
+
+    void write_recovery_record(const std::string& name, const std::string& data) {
+        if (recovery_id(recovery_path_info(recovery_native_path(m_directory), true)) != m_directory_id)
+            throw pfc::exception("Recovery directory identity changed");
+        const std::string native = recovery_native_path(make_session_file_path(m_directory, name.c_str()));
+        recovery_handle manifest(native, GENERIC_WRITE, 0, CREATE_NEW, FILE_FLAG_WRITE_THROUGH);
+        recovery_write(manifest.get(), data.data(), static_cast<DWORD>(data.size()));
+        recovery_flush(manifest.get());
+    }
+
+    void persist_recovery_intent(const source_document& doc, size_t index) {
+        // Local-only, create-new, flushed before the first potentially mutating
+        // access. Retained or incomplete records never authorize automatic restore.
+        const std::string name = "recovery-" + std::to_string(index + 1) + ".txt";
+        const std::string data = "metadata-isolation-recovery-v1\nstate=mutation_may_have_started\nsource=" +
+            doc.native_path + "\nbackup=" + doc.backup_native_path + "\noriginal_md5=" +
+            recovery_digest_text(doc.fingerprint) + "\nexpected_install_md5=" +
+            recovery_digest_text(doc.install_fingerprint) + "\nsource_id=" +
+            std::to_string(doc.source_id.volume) + ":" + std::to_string(doc.source_id.high) + ":" +
+            std::to_string(doc.source_id.low) + "\nbackup_id=" + std::to_string(doc.backup_id.volume) +
+            ":" + std::to_string(doc.backup_id.high) + ":" + std::to_string(doc.backup_id.low) +
+            "\nstaged=" + doc.install_native_path + "\n";
+        write_recovery_record(name, data);
+    }
+
+    void restore_locked_document(source_document& doc) {
+        // Pin both actual objects. A path that was rebound, an unreadable
+        // backup, or an unexpected current pre/postimage is not restore authority.
+        {
+            recovery_handle backup(doc.backup_native_path, GENERIC_READ, FILE_SHARE_READ);
+            if (recovery_id(recovery_info(backup.get())) != doc.backup_id ||
+                recovery_fingerprint(backup.get()) != doc.fingerprint)
+                throw pfc::exception("Recovery backup cannot be verified");
+            recovery_handle target(doc.native_path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ);
+            if (recovery_id(recovery_info(target.get())) != doc.source_id)
+                throw pfc::exception("Recovery target identity changed");
+            const auto current = recovery_fingerprint(target.get());
+            if (current == doc.fingerprint && recovery_equal_bytes(backup.get(), target.get())) {
+                // Already the original bytes: no write is necessary.
+            } else if (current == doc.install_fingerprint) {
+                recovery_handle patch(doc.install_native_path, GENERIC_READ, FILE_SHARE_READ);
+                const auto current_info = recovery_info(target.get());
+                if (recovery_id(recovery_info(patch.get())) != doc.install_id ||
+                    recovery_fingerprint(patch.get()) != doc.install_fingerprint ||
+                    !recovery_equal_bytes(patch.get(), target.get()) ||
+                    (doc.installed_stamp_known &&
+                     CompareFileTime(&current_info.ftLastWriteTime, &doc.installed_write_time) != 0))
+                    throw pfc::exception("Recovery target no longer matches our exact installed state");
+                recovery_copy_bytes(backup.get(), target.get());
+                if (!SetFileTime(target.get(), nullptr, nullptr, &doc.original_write_time))
+                    throw exception_win32(GetLastError());
+                recovery_flush(target.get());
+            } else {
+                throw pfc::exception("Recovery target has an unrecognized current state");
+            }
+#if defined(FB2K_ENABLE_TEST_PROBES)
+            if (m_recovery_fault == recovery_test_fault::postrestore_unverified)
+                recovery_test_damage(target.get());
+#endif
+            if (recovery_id(recovery_info(target.get())) != doc.source_id ||
+                recovery_fingerprint(target.get()) != doc.fingerprint ||
+                !recovery_equal_bytes(backup.get(), target.get()))
+                throw pfc::exception("Full restored byte verification failed");
+        }
+        // Release native handles before SDK readback; caller still owns the
+        // SDK write lock. Byte equality to the verified preimage covers all
+        // selected/unselected raw Cue/audio data. Check physical view and
+        // original subsong inventory without the known unselected-reader crash.
+        const auto snapshot = read_physical_snapshot(doc.path.c_str(), fb2k::noAbort);
+        if (recovery_id(recovery_path_info(doc.native_path)) != doc.source_id ||
+            fingerprint_file(doc.path.c_str(), fb2k::noAbort) != doc.fingerprint ||
+            !file_info::g_is_meta_equal(snapshot.info, doc.physical_before) ||
+            snapshot.info.get_replaygain() != doc.physical_before.get_replaygain() ||
+            snapshot.virtual_subsongs != doc.virtual_subsongs)
+            throw pfc::exception("Restored source SDK readback failed");
+        doc.recovery_verified = true;
+    }
+
+    // Only called under all required SDK write locks, whether still held by
+    // commit() or reacquired by the separate finalization recovery worker.
     void rollback_from_backups(const std::vector<size_t>& order) noexcept {
         const auto rollback_begin = runtime_clock::now();
-        bool any = false;
-        m_log.verbose(
-            "rollback.begin",
-            {log_count("source_documents", order.size())});
+        m_log.verbose("rollback.begin", {log_count("source_documents", order.size())});
         for (size_t index : order) {
-            const source_document& document = m_documents[index];
-            if (document.backup_native_path.empty()) continue;
-            any = true;
+            source_document& document = m_documents[index];
+            if (!document.mutation_attempted || document.recovery_verified) continue;
             m_rollback_attempted = true;
             try {
-                copy_file_overwrite_native(document.backup_native_path, document.native_path);
-                m_log.verbose(
-                    "rollback.document",
+#if defined(FB2K_ENABLE_TEST_PROBES)
+                std::unique_ptr<recovery_handle> blocked;
+                if (m_recovery_fault == recovery_test_fault::restore_denied)
+                    blocked = std::make_unique<recovery_handle>(document.native_path, GENERIC_READ, FILE_SHARE_READ);
+                if (m_recovery_fault == recovery_test_fault::backup_unreadable)
+                    blocked = std::make_unique<recovery_handle>(document.backup_native_path, GENERIC_READ, 0);
+                if (m_recovery_fault == recovery_test_fault::backup_corrupt)
+                    recovery_test_damage_file(document.backup_native_path);
+                if (m_recovery_fault == recovery_test_fault::backup_foreign)
+                    recovery_test_rebind(document.backup_native_path);
+#endif
+                restore_locked_document(document);
+                write_recovery_record("recovery-" + std::to_string(index + 1) + ".result.txt",
+                    "state=restored_verified\n");
+                m_log.verbose("rollback.document",
                     {log_count("document", index + 1), log_token("result", "RESTORED")});
             } catch (...) {
                 m_rollback_failed = true;
-                m_log.critical(
-                    "rollback.document",
+                try {
+                    write_recovery_record("recovery-" + std::to_string(index + 1) + ".result.txt",
+                        "state=recovery_required\n");
+                } catch (...) { /* The original durable intent still protects the directory. */ }
+                m_log.critical("rollback.document",
                     {log_count("document", index + 1), log_token("reason", "ROLLBACK_FAILED")});
             }
         }
         m_timing.rollback_us += runtime_elapsed_us(rollback_begin);
-        if (!any) return;
-        if (m_rollback_failed) {
-            m_log.critical(
-                "rollback.complete",
-                {
-                    log_token("result", "FAILED"),
-                    log_token("reason", "ROLLBACK_FAILED"),
-                    log_duration("duration_us", m_timing.rollback_us),
-                });
+        if (!m_rollback_attempted) return;
+        if (!rollback_succeeded()) {
+            m_rollback_failed = true;
+            m_log.critical("rollback.complete",
+                {log_token("result", "FAILED"), log_token("reason", "ROLLBACK_FAILED"),
+                 log_duration("duration_us", m_timing.rollback_us)});
         } else {
-            m_log.standard(
-                "rollback.complete",
-                {
-                    log_token("result", "PASS"),
-                    log_flag("original_files_restored", true),
-                    log_duration("duration_us", m_timing.rollback_us),
-                });
+            m_log.standard("rollback.complete",
+                {log_token("result", "PASS"), log_flag("original_files_restored", true),
+                 log_duration("duration_us", m_timing.rollback_us)});
         }
     }
 
@@ -2436,6 +2839,11 @@ private:
     std::vector<source_document> m_documents;
     std::vector<projected_shadow> m_shadows;
     std::string m_directory;
+    recovery_identity m_directory_id;
+    std::atomic_bool m_recovery_worker_active{false};
+    std::atomic_bool m_commit_started{false}, m_finalize_started{false};
+    bool m_cleanup_retained = false;
+    bool m_finalized = false;
     std::string m_error;
     std::string m_summary;
     bool m_prepared = false;
@@ -2455,6 +2863,7 @@ private:
     runtime_timing_metrics m_timing;
 #if defined(FB2K_ENABLE_TEST_PROBES)
     bool m_diagnostic_fail_after_first_install = false;
+    recovery_test_fault m_recovery_fault = recovery_test_fault::none;
     projection_benchmark_metrics m_benchmark;
 #endif
 };
@@ -2498,8 +2907,9 @@ void show_transaction_failure(
         message << "The operation failed and the original files were restored.";
     } else {
         message << "CRITICAL: Metadata Isolation could not confirm complete recovery. "
-                   "Do not modify the affected files further; inspect the foobar2000 console "
-                   "and the session recovery data.";
+                   "Do not modify the affected files further. No automatic restore will run on restart.\n\n"
+                   "Recovery data retained in:\n" << session->recovery_directory().c_str()
+                << "\n\nKeep this folder until recovery has been verified.";
     }
     popup_message::g_show(message, "Metadata Isolation");
 }
@@ -3147,19 +3557,14 @@ void cleanup_stale_virtual_edit_sessions() {
         }
         if (!stale) continue;
 
-        wchar_t full_path[MAX_PATH + 1] = {};
-        _snwprintf_s(full_path, _countof(full_path), _TRUNCATE, L"%s%s", temp_path, entry.cFileName);
-        try {
-            pfc::stringcvt::string_utf8_from_wide utf8(full_path);
-            pfc::string8 canonical;
-            filesystem::g_get_canonical_path(utf8, canonical);
-            filesystem::g_remove_object_recur(canonical, fb2k::noAbort);
-        } catch (const std::exception&) {
-            operation_logger cleanup_log("stale_shadow_cleanup", "maintenance");
-            cleanup_log.critical(
-                "cleanup.failed", {log_token("reason", "STALE_TEMP_REMOVE_FAILED")});
-            cleanup_log.finish("FAILED", "STALE_TEMP_REMOVE_FAILED");
-        }
+        // A dead process is NOT proof that its transaction completed.
+        // Old versions have no durable completion record; even an absent or
+        // incomplete intent record cannot justify deleting recovery bytes.
+        // Normal verified sessions clean themselves. Retain all abandoned or
+        // ambiguous directories, without automatic restore or recursive removal.
+        operation_logger cleanup_log("stale_shadow_cleanup", "maintenance");
+        cleanup_log.standard("cleanup.retained", {log_token("reason", "RECOVERY_STATE_UNVERIFIED")});
+        cleanup_log.finish("RETAINED", "RECOVERY_STATE_UNVERIFIED");
     } while (FindNextFileW(search, &entry));
     FindClose(search);
 }
@@ -3184,11 +3589,13 @@ bool run_virtual_edit_session_diagnostic(
     bool commit,
     pfc::string_base& report,
     bool fail_after_first_install,
-    bool apply_supported_changes) {
+    bool apply_supported_changes,
+    recovery_test_fault fault) {
     pfc::string_formatter output;
     auto session = std::make_shared<virtual_edit_session>(selection);
     session->diagnostic_fail_after_first_install(fail_after_first_install);
     session->diagnostic_apply_supported_changes(apply_supported_changes);
+    session->diagnostic_recovery_fault(fault);
     auto prepare_worker = threaded_process_callback_lambda::create(
         [session](threaded_process_status& status, abort_callback& abort) {
             session->prepare(status, abort);
@@ -3201,6 +3608,7 @@ bool run_virtual_edit_session_diagnostic(
         !session->prepared()) {
         output << "diagnostic_prepared=false\nerror=" << session->error().c_str() << "\n";
         finish_diagnostic_logging(session, false);
+        session->append_recovery_diagnostic(output);
         report = output;
         return false;
     }
@@ -3253,11 +3661,13 @@ bool run_virtual_edit_session_diagnostic(
         if (!session->error().empty()) output << "error=" << session->error().c_str() << "\n";
         const bool committed = session->committed();
         finish_diagnostic_logging(session, committed);
+        session->append_recovery_diagnostic(output);
         report = output;
         return committed;
     } catch (const std::exception& error) {
         output << "error=" << error.what() << "\ndiagnostic_committed=false\n";
         finish_diagnostic_logging(session, false);
+        session->append_recovery_diagnostic(output);
         report = output;
         return false;
     }

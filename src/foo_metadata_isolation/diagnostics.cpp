@@ -96,6 +96,15 @@ enum class probe_mode {
     run_production_shadow_add_partial,
     run_production_shadow_delete_fields_partial,
     run_production_shadow_rollback,
+    run_r4_restore_denied,
+    run_r4_backup_corrupt,
+    run_r4_backup_foreign,
+    run_r4_backup_unreadable,
+    run_r4_postrestore_unverified,
+    run_r4_partial_install,
+    run_r4_foreign_target,
+    run_r4_finalize_changed,
+    run_r4_finalize_failure,
     run_production_shadow_partial_style,
     run_production_shadow_partial_style_strict,
     run_production_shadow_partial_style_blocking,
@@ -281,6 +290,15 @@ bool parse_probe_mode(const char* token, probe_mode& mode) {
         { "/metadata-isolation-probe-production-shadow-add-partial", probe_mode::run_production_shadow_add_partial },
         { "/metadata-isolation-probe-production-shadow-delete-fields-partial", probe_mode::run_production_shadow_delete_fields_partial },
         { "/metadata-isolation-probe-production-shadow-rollback", probe_mode::run_production_shadow_rollback },
+        { "/metadata-isolation-probe-r4-restore-denied", probe_mode::run_r4_restore_denied },
+        { "/metadata-isolation-probe-r4-backup-corrupt", probe_mode::run_r4_backup_corrupt },
+        { "/metadata-isolation-probe-r4-backup-foreign", probe_mode::run_r4_backup_foreign },
+        { "/metadata-isolation-probe-r4-backup-unreadable", probe_mode::run_r4_backup_unreadable },
+        { "/metadata-isolation-probe-r4-postrestore-unverified", probe_mode::run_r4_postrestore_unverified },
+        { "/metadata-isolation-probe-r4-partial-install", probe_mode::run_r4_partial_install },
+        { "/metadata-isolation-probe-r4-foreign-target", probe_mode::run_r4_foreign_target },
+        { "/metadata-isolation-probe-r4-finalize-changed", probe_mode::run_r4_finalize_changed },
+        { "/metadata-isolation-probe-r4-finalize-failure", probe_mode::run_r4_finalize_failure },
         { "/metadata-isolation-probe-production-shadow-partial-style", probe_mode::run_production_shadow_partial_style },
         { "/metadata-isolation-probe-production-shadow-partial-style-strict", probe_mode::run_production_shadow_partial_style_strict },
         { "/metadata-isolation-probe-production-shadow-partial-style-blocking", probe_mode::run_production_shadow_partial_style_blocking },
@@ -1378,6 +1396,15 @@ public:
                 case probe_mode::run_production_shadow_delete_fields_partial:
                     command = "Research: Delete projected shadow Cue fields"; break;
                 case probe_mode::run_production_shadow_rollback:
+                case probe_mode::run_r4_restore_denied:
+                case probe_mode::run_r4_backup_corrupt:
+                case probe_mode::run_r4_backup_foreign:
+                case probe_mode::run_r4_backup_unreadable:
+                case probe_mode::run_r4_postrestore_unverified:
+                case probe_mode::run_r4_partial_install:
+                case probe_mode::run_r4_foreign_target:
+                case probe_mode::run_r4_finalize_changed:
+                case probe_mode::run_r4_finalize_failure:
                     command = "Research: Set projected shadow TITLE"; break;
                 case probe_mode::run_production_shadow_partial_style:
                 case probe_mode::run_production_shadow_partial_style_strict:
@@ -1505,6 +1532,19 @@ public:
                     m_mode == probe_mode::begin_production_shadow_masstagger_partial ||
                     m_mode == probe_mode::begin_production_shadow_masstagger_saved_cue ||
                     m_mode == probe_mode::begin_production_shadow_tracknumber;
+                recovery_test_fault r4_fault = recovery_test_fault::none;
+                switch (m_mode) {
+                case probe_mode::run_r4_restore_denied: r4_fault = recovery_test_fault::restore_denied; break;
+                case probe_mode::run_r4_backup_corrupt: r4_fault = recovery_test_fault::backup_corrupt; break;
+                case probe_mode::run_r4_backup_foreign: r4_fault = recovery_test_fault::backup_foreign; break;
+                case probe_mode::run_r4_backup_unreadable: r4_fault = recovery_test_fault::backup_unreadable; break;
+                case probe_mode::run_r4_postrestore_unverified: r4_fault = recovery_test_fault::postrestore_unverified; break;
+                case probe_mode::run_r4_partial_install: r4_fault = recovery_test_fault::partial_install; break;
+                case probe_mode::run_r4_foreign_target: r4_fault = recovery_test_fault::foreign_target; break;
+                case probe_mode::run_r4_finalize_changed: r4_fault = recovery_test_fault::finalize_changed; break;
+                case probe_mode::run_r4_finalize_failure: r4_fault = recovery_test_fault::finalize_failure; break;
+                default: break;
+                }
                 const bool committed = persistent
                     ? begin_virtual_edit_session_diagnostic(virtual_tracks, command, diagnostic)
                     : run_virtual_edit_session_diagnostic(
@@ -1512,12 +1552,25 @@ public:
                         command,
                         true,
                         diagnostic,
+                        (r4_fault != recovery_test_fault::none &&
+                            r4_fault != recovery_test_fault::finalize_changed &&
+                            r4_fault != recovery_test_fault::finalize_failure) ||
                         m_mode == probe_mode::run_production_shadow_rollback ||
+                  m_mode == probe_mode::run_r4_restore_denied ||
+                  m_mode == probe_mode::run_r4_backup_corrupt ||
+                  m_mode == probe_mode::run_r4_backup_foreign ||
+                  m_mode == probe_mode::run_r4_backup_unreadable ||
+                  m_mode == probe_mode::run_r4_postrestore_unverified ||
+                  m_mode == probe_mode::run_r4_partial_install ||
+                  m_mode == probe_mode::run_r4_foreign_target ||
+                  m_mode == probe_mode::run_r4_finalize_changed ||
+                  m_mode == probe_mode::run_r4_finalize_failure ||
                         m_mode == probe_mode::run_production_shadow_phase10_unicode_rollback ||
                         m_mode == probe_mode::run_production_shadow_partial_style_rollback ||
                         m_mode == probe_mode::run_production_shadow_replaygain_rollback ||
                         m_mode == probe_mode::run_production_shadow_tracknumber_rollback,
-                        m_mode != probe_mode::run_production_shadow_partial_style_strict);
+                        m_mode != probe_mode::run_production_shadow_partial_style_strict,
+                        r4_fault);
                 report << "production_virtual_track_count=" << virtual_tracks.get_count() << "\n"
                        << diagnostic
                        << "write_result=" << (committed ? (persistent ? "started" : "committed") : "not_committed") << "\n";

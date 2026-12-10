@@ -38,6 +38,9 @@ $before = Join-Path $root 'track-01.mp3.before'
 $installer = $null
 $process = $null
 $priorDiscoggerQaDir = [Environment]::GetEnvironmentVariable('DISCOGGER_QA_MEDIA_DIR','Process')
+$priorTemp = [Environment]::GetEnvironmentVariable('TEMP','Process')
+$priorTmp = [Environment]::GetEnvironmentVariable('TMP','Process')
+$priorR4Root = [Environment]::GetEnvironmentVariable('MI_R4_QA_ROOT','Process')
 $discoggerQaDir = $null
 $discoggerQaMp3 = $null
 $discoggerQaBefore = $null
@@ -156,6 +159,14 @@ try {
         }
     }
 
+    # Each native host owns an isolated temporary directory. No test scans or
+    # cleans unrelated sessions, and retained recovery data is verified before
+    # the disposable runner root is removed.
+    $sessionTemp = Join-Path $root 'recovery-temp'
+    $null = New-Item -ItemType Directory -Path $sessionTemp
+    [Environment]::SetEnvironmentVariable('TEMP',$sessionTemp,'Process')
+    [Environment]::SetEnvironmentVariable('TMP',$sessionTemp,'Process')
+    [Environment]::SetEnvironmentVariable('MI_R4_QA_ROOT',$root,'Process')
     $process = Start-Process -FilePath $exe -WorkingDirectory $portable -PassThru
     $ready = $false
     for ($i=0; $i -lt 70; $i++) {
@@ -239,14 +250,16 @@ try {
         Write-Host "MMS_DISCOGGER_METADATA_ISOLATION_TRI_COLOAD_$Architecture=PASS"
     }
 
-    function Invoke-IsolatedProbe([string]$token) {
+    function Invoke-IsolatedProbe([string]$token,[string]$secondSource='') {
         $inventoryBaseline = $null
         if ($token -ceq '/metadata-isolation-probe-embedded-cue-inventory') {
             $inventoryBaseline = Get-ReadonlyInventoryFingerprint $source
         }
         $report = "$source.metadata-isolation-probe.txt"
         if (Test-Path -LiteralPath $report) { throw "Refusing stale report: $token" }
-        $launcher = Start-Process -FilePath $exe -WorkingDirectory $portable -ArgumentList @($token,('"' + $source + '"')) -PassThru
+        $arguments = @($token,('"' + $source + '"'))
+        if ($secondSource) { $arguments += ('"' + $secondSource + '"') }
+        $launcher = Start-Process -FilePath $exe -WorkingDirectory $portable -ArgumentList $arguments -PassThru
         if (-not $launcher.WaitForExit(20000)) { throw "Probe launcher timeout: $token" }
         if ($launcher.ExitCode -ne 0) { throw "Probe launcher failed: $token" }
         $last = -1L
@@ -704,6 +717,139 @@ try {
         }
     }
 
+    # R4 actual production transaction/restore paths: failure cases do not
+    # count as success merely because the host returned a report.
+    function Get-R4DamagedHash([string]$path) {
+        $bytes = [IO.File]::ReadAllBytes($path)
+        $bytes[0] = 0x58
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { return [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','') }
+        finally { $sha.Dispose() }
+    }
+    function Get-R4FileIdentity([string]$path) {
+        $identity = & python -c "import os,sys; s=os.stat(sys.argv[1]); print(s.st_dev,s.st_ino)" $path
+        if ($LASTEXITCODE -ne 0 -or $identity -notmatch '^\d+ [1-9]\d*$') { throw 'R4 independent file identity unavailable' }
+        return $identity
+    }
+    # Explicit native no-op, including timestamp and target identity.
+    $caseDir = Join-Path $root 'r4-noop'
+    $source = Join-Path $caseDir 'track-01.mp3'
+    & python tests/make_isolated_embedded_mp3.py $source
+    if ($LASTEXITCODE -ne 0) { throw 'R4 no-op fixture creation failed' }
+    $noopBefore = Get-ReadonlyInventoryFingerprint $source
+    $noopId = Get-R4FileIdentity $source
+    $report = Invoke-IsolatedProbe '/metadata-isolation-probe-production-shadow-nochange'
+    $receipt = Get-Content -LiteralPath $report -Raw
+    if ($receipt -notmatch '(?m)^r4_attempted=0\s*$' -or
+        $receipt -notmatch '(?m)^r4_recovery_required=false\s*$' -or
+        $receipt -notmatch '(?m)^r4_cleanup_retained=false\s*$' -or
+        (Get-R4FileIdentity $source) -cne $noopId) { throw 'R4 no-op changed target/cleanup state' }
+    Assert-ReadonlyInventoryUnchanged $noopBefore
+    Write-Host "R4_NATIVE_NOOP_$Architecture=PASS"
+    $r4Retained = @()
+    $r4Cases = @('restore-denied','backup-corrupt','backup-foreign','backup-unreadable',
+        'postrestore-unverified','partial-install','foreign-target','finalize-changed','finalize-failure')
+    foreach ($fault in $r4Cases) {
+        $caseDir = Join-Path $root ('r4-' + $fault)
+        $source = Join-Path $caseDir 'track-01.mp3'
+        $before = Join-Path $caseDir 'track-01.mp3.before'
+        & python tests/make_isolated_embedded_mp3.py $source
+        if ($LASTEXITCODE -ne 0) { throw 'R4 fixture creation failed' }
+        Copy-Item -LiteralPath $source -Destination $before
+        $originalHash = (Get-FileHash -LiteralPath $before -Algorithm SHA256).Hash
+        $originalIdentity = Get-R4FileIdentity $source
+        $report = Invoke-IsolatedProbe ('/metadata-isolation-probe-r4-' + $fault)
+        $receipt = Get-Content -LiteralPath $report -Raw
+        if ($receipt -notmatch '(?m)^write_result=not_committed\s*$' -or
+            $receipt -notmatch '(?m)^r4_attempted=1\s*$') { throw "R4 actual transaction not exercised: $fault" }
+        if ($fault -ceq 'finalize-failure') {
+            if ($receipt -notmatch '(?m)^r4_restored=1\s*$' -or
+                $receipt -notmatch '(?m)^r4_recovery_required=false\s*$' -or
+                $receipt -notmatch '(?m)^r4_cleanup_retained=false\s*$' -or
+                (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -cne $originalHash -or
+                (Get-R4FileIdentity $source) -cne $originalIdentity) {
+                throw 'R4 finalization rollback/cleanup verification failed'
+            }
+        } else {
+            if ($receipt -notmatch '(?m)^r4_restored=0\s*$' -or
+                $receipt -notmatch '(?m)^r4_recovery_required=true\s*$' -or
+                $receipt -notmatch '(?m)^r4_cleanup_retained=true\s*$') { throw "R4 unsafe success/cleanup: $fault" }
+            $match = [regex]::Match($receipt,'(?m)^r4_recovery_directory=([^\r\n]+)')
+            if (-not $match.Success) { throw 'R4 missing private recovery location' }
+            $recovery = [IO.Path]::GetFullPath($match.Groups[1].Value)
+            if (-not $recovery.StartsWith($sessionTemp + '\',[StringComparison]::OrdinalIgnoreCase)) { throw 'R4 foreign recovery location' }
+            $manifest = Join-Path $recovery 'recovery-1.txt'
+            $resultRecord = Join-Path $recovery 'recovery-1.result.txt'
+            if (-not (Test-Path -LiteralPath $resultRecord -PathType Leaf) -or
+                (Get-Content -LiteralPath $resultRecord -Raw) -notmatch '(?m)^state=recovery_required\s*$') { throw 'R4 missing durable uncertain result' }
+            $backup = Join-Path $recovery 'backup-1.mp3'
+            $patch = Join-Path $recovery 'patched-1.mp3'
+            if (-not (Test-Path -LiteralPath $manifest -PathType Leaf) -or
+                -not (Test-Path -LiteralPath $backup -PathType Leaf) -or
+                -not (Test-Path -LiteralPath $patch -PathType Leaf)) { throw "R4 missing retained evidence: $fault" }
+            $mapping = Get-Content -LiteralPath $manifest -Raw
+            $mappedSource = [regex]::Match($mapping,'(?m)^source=([^\r\n]+)')
+            $mappedBackup = [regex]::Match($mapping,'(?m)^backup=([^\r\n]+)')
+            if (-not $mappedSource.Success -or -not $mappedBackup.Success -or
+                [IO.Path]::GetFullPath($mappedSource.Groups[1].Value) -ine $source -or
+                [IO.Path]::GetFullPath($mappedBackup.Groups[1].Value) -ine $backup) { throw 'R4 incorrect recovery mapping' }
+            $backupHash = (Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash
+            if ($fault -ceq 'backup-corrupt') {
+                if ($backupHash -cne (Get-R4DamagedHash $before)) { throw 'R4 corruption was not injected' }
+            } elseif ($backupHash -cne $originalHash) { throw "R4 retained backup not original: $fault" }
+            if ($fault -ceq 'backup-foreign') {
+                if ((Get-FileHash -LiteralPath ($backup + '.qa-original') -Algorithm SHA256).Hash -cne $originalHash -or
+                    (Get-R4FileIdentity $backup) -ceq (Get-R4FileIdentity ($backup + '.qa-original'))) {
+                    throw 'R4 displaced original backup was not retained'
+                }
+            }
+            $expected = switch ($fault) {
+                'partial-install' { Get-R4DamagedHash $before }
+                'postrestore-unverified' { Get-R4DamagedHash $before }
+                'finalize-changed' { Get-R4DamagedHash $patch }
+                default { (Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash }
+            }
+            if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -cne $expected -or $expected -ceq $originalHash) {
+                throw "R4 unexpected target state: $fault"
+            }
+            if ($fault -ceq 'foreign-target') {
+                if ((Get-R4FileIdentity $source) -ceq $originalIdentity -or
+                    (Get-R4FileIdentity ($source + '.qa-original')) -cne $originalIdentity -or
+                    (Get-FileHash -LiteralPath ($source + '.qa-original') -Algorithm SHA256).Hash -cne $expected) {
+                    throw 'R4 target rebind not exercised or foreign target overwritten'
+                }
+            } elseif ((Get-R4FileIdentity $source) -cne $originalIdentity) { throw 'R4 unexpected target identity change' }
+            $r4Retained += @{ directory=$recovery; backup=$backup; backupHash=$backupHash;
+                manifest=$manifest; manifestHash=(Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash;
+                resultRecord=$resultRecord; resultHash=(Get-FileHash -LiteralPath $resultRecord -Algorithm SHA256).Hash;
+                source=$source; sourceHash=$expected; sourceIdentity=(Get-R4FileIdentity $source) }
+        }
+        Write-Host ('R4_NATIVE_' + $fault.ToUpperInvariant().Replace('-','_') + '_' + $Architecture + '=PASS')
+    }
+    # Rollback after first install must not rewrite a merely prepared second file.
+    $caseDir = Join-Path $root 'r4-touched-batch'
+    $source = Join-Path $caseDir 'track-01.mp3'
+    $second = Join-Path $caseDir 'track-02.mp3'
+    & python tests/make_isolated_embedded_mp3.py $source
+    if ($LASTEXITCODE -ne 0) { throw 'R4 batch fixture creation failed' }
+    Copy-Item -LiteralPath $source -Destination $second
+    $firstHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+    $secondBefore = Get-ReadonlyInventoryFingerprint $second
+    $secondIdentity = Get-R4FileIdentity $second
+    $report = Invoke-IsolatedProbe '/metadata-isolation-probe-production-shadow-rollback' $second
+    $receipt = Get-Content -LiteralPath $report -Raw
+    if ($receipt -notmatch '(?m)^production_virtual_track_count=4\s*$' -or
+        $receipt -notmatch '(?m)^write_result=not_committed\s*$' -or
+        $receipt -notmatch '(?m)^r4_attempted=1\s*$' -or
+        $receipt -notmatch '(?m)^r4_restored=1\s*$' -or
+        $receipt -notmatch '(?m)^r4_cleanup_retained=false\s*$' -or
+        (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -cne $firstHash -or
+        (Get-R4FileIdentity $second) -cne $secondIdentity) {
+        throw 'R4 touched-only batch rollback not verified'
+    }
+    Assert-ReadonlyInventoryUnchanged $secondBefore
+    Write-Host "R4_NATIVE_TOUCHED_ONLY_BATCH_$Architecture=PASS"
+
     if ($RunRealAuditUia) {
         $caseDir = Join-Path $root 'real-audit-ui'
         $source = Join-Path $caseDir 'track-01.mp3'
@@ -730,7 +876,56 @@ try {
         Write-Host ('REAL_HOST_PRODUCTION_VIRTUAL_TIMING_UIA_' + $Architecture + '=PASS')
     }
 
+    # A new genuine host calls actual startup cleanup on prior dead-process
+    # session directories. Check retained data by independent SHA256 afterwards.
+    if ($r4Retained.Count -ne 8) { throw 'Incomplete R4 retained cases' }
+    # Legacy/crash-before-intent directory with no durable outcome: never
+    # infer that a dead process makes its backup disposable.
+    $legacyDir = Join-Path $sessionTemp ('foo_metadata_isolation-' + $process.Id + '-1-99999')
+    $null = New-Item -ItemType Directory -Path $legacyDir
+    $legacyBackup = Join-Path $legacyDir 'backup-1.mp3'
+    Copy-Item -LiteralPath $source -Destination $legacyBackup
+    $legacyHash = (Get-FileHash -LiteralPath $legacyBackup -Algorithm SHA256).Hash
+    $exitLauncher = Start-Process -FilePath $exe -WorkingDirectory $portable -ArgumentList '/exit' -PassThru
+    if (-not $exitLauncher.WaitForExit(20000) -or -not $process.WaitForExit(20000)) {
+        throw 'R4 old host did not terminate gracefully'
+    }
+    $process = Start-Process -FilePath $exe -WorkingDirectory $portable -PassThru
+    $ready = $false
+    for ($i=0; $i -lt 70; $i++) {
+        Start-Sleep -Milliseconds 500
+        $process.Refresh()
+        if ($process.HasExited) { throw 'R4 restarted host crashed' }
+        try {
+            $found = @((Get-Process -Id $process.Id -ErrorAction Stop).Modules |
+                Where-Object { $_.ModuleName -ieq 'foo_metadata_isolation.dll' -and
+                    $_.FileName.StartsWith($portable,[StringComparison]::OrdinalIgnoreCase) })
+            if ($found.Count -eq 1) { $ready = $true; break }
+        } catch [System.ComponentModel.Win32Exception] { }
+    }
+    if (-not $ready) { throw 'R4 restart component not loaded' }
+    $source = Join-Path $root 'r4-restart-inventory\track-01.mp3'
+    & python tests/make_isolated_embedded_mp3.py $source
+    if ($LASTEXITCODE -ne 0) { throw 'R4 restart fixture creation failed' }
+    $null = Invoke-IsolatedProbe '/metadata-isolation-probe-embedded-cue-inventory'
+    if ((Get-FileHash -LiteralPath $legacyBackup -Algorithm SHA256).Hash -cne $legacyHash) {
+        throw 'R4 ambiguous legacy recovery not retained'
+    }
+    foreach ($owned in $r4Retained) {
+        if ((Get-FileHash -LiteralPath $owned.backup -Algorithm SHA256).Hash -cne $owned.backupHash -or
+            (Get-FileHash -LiteralPath $owned.manifest -Algorithm SHA256).Hash -cne $owned.manifestHash -or
+            (Get-FileHash -LiteralPath $owned.resultRecord -Algorithm SHA256).Hash -cne $owned.resultHash -or
+            (Get-FileHash -LiteralPath $owned.source -Algorithm SHA256).Hash -cne $owned.sourceHash -or
+            (Get-R4FileIdentity $owned.source) -cne $owned.sourceIdentity) {
+            throw 'R4 recovery evidence or source state did not survive native restart'
+        }
+    }
+    Write-Host "R4_NATIVE_RESTART_RETENTION_$Architecture=PASS"
+
 } finally {
+    [Environment]::SetEnvironmentVariable('TEMP',$priorTemp,'Process')
+    [Environment]::SetEnvironmentVariable('TMP',$priorTmp,'Process')
+    [Environment]::SetEnvironmentVariable('MI_R4_QA_ROOT',$priorR4Root,'Process')
     [Environment]::SetEnvironmentVariable('DISCOGGER_QA_MEDIA_DIR',$priorDiscoggerQaDir,'Process')
     if ($null -ne $process) {
         try {
