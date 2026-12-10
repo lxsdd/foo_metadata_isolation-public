@@ -1246,6 +1246,15 @@ public:
                  m_mode == probe_mode::run_production_shadow_add_partial ||
                  m_mode == probe_mode::run_production_shadow_delete_fields_partial ||
                  m_mode == probe_mode::run_production_shadow_rollback ||
+                  m_mode == probe_mode::run_r4_restore_denied ||
+                  m_mode == probe_mode::run_r4_backup_corrupt ||
+                  m_mode == probe_mode::run_r4_backup_foreign ||
+                  m_mode == probe_mode::run_r4_backup_unreadable ||
+                  m_mode == probe_mode::run_r4_postrestore_unverified ||
+                  m_mode == probe_mode::run_r4_partial_install ||
+                  m_mode == probe_mode::run_r4_foreign_target ||
+                  m_mode == probe_mode::run_r4_finalize_changed ||
+                  m_mode == probe_mode::run_r4_finalize_failure ||
                  m_mode == probe_mode::run_production_shadow_partial_style ||
                  m_mode == probe_mode::run_production_shadow_partial_style_strict ||
                  m_mode == probe_mode::run_production_shadow_partial_style_blocking ||
@@ -1556,15 +1565,6 @@ public:
                             r4_fault != recovery_test_fault::finalize_changed &&
                             r4_fault != recovery_test_fault::finalize_failure) ||
                         m_mode == probe_mode::run_production_shadow_rollback ||
-                  m_mode == probe_mode::run_r4_restore_denied ||
-                  m_mode == probe_mode::run_r4_backup_corrupt ||
-                  m_mode == probe_mode::run_r4_backup_foreign ||
-                  m_mode == probe_mode::run_r4_backup_unreadable ||
-                  m_mode == probe_mode::run_r4_postrestore_unverified ||
-                  m_mode == probe_mode::run_r4_partial_install ||
-                  m_mode == probe_mode::run_r4_foreign_target ||
-                  m_mode == probe_mode::run_r4_finalize_changed ||
-                  m_mode == probe_mode::run_r4_finalize_failure ||
                         m_mode == probe_mode::run_production_shadow_phase10_unicode_rollback ||
                         m_mode == probe_mode::run_production_shadow_partial_style_rollback ||
                         m_mode == probe_mode::run_production_shadow_replaygain_rollback ||

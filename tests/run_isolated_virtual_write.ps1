@@ -253,6 +253,7 @@ try {
     function Invoke-IsolatedProbe([string]$token,[string]$secondSource='') {
         $inventoryBaseline = $null
         if ($token -ceq '/metadata-isolation-probe-embedded-cue-inventory') {
+            if ($secondSource) { throw 'Read-only inventory accepts exactly one source' }
             $inventoryBaseline = Get-ReadonlyInventoryFingerprint $source
         }
         $report = "$source.metadata-isolation-probe.txt"
@@ -761,7 +762,11 @@ try {
         $report = Invoke-IsolatedProbe ('/metadata-isolation-probe-r4-' + $fault)
         $receipt = Get-Content -LiteralPath $report -Raw
         if ($receipt -notmatch '(?m)^write_result=not_committed\s*$' -or
-            $receipt -notmatch '(?m)^r4_attempted=1\s*$') { throw "R4 actual transaction not exercised: $fault" }
+            $receipt -notmatch '(?m)^r4_attempted=1\s*$') {
+            # Runner-local synthetic report only; no recovery path in public output.
+            $receipt -split '\r?\n' | Where-Object { $_ -match '^(write_result|diagnostic_prepared|diagnostic_committable|diagnostic_committed|r4_attempted|r4_restored|r4_recovery_required|r4_cleanup_retained|error)=' } | ForEach-Object { Write-Host ('R4_PROBE: ' + $_) }
+            throw "R4 actual transaction not exercised: $fault"
+        }
         if ($fault -ceq 'finalize-failure') {
             if ($receipt -notmatch '(?m)^r4_restored=1\s*$' -or
                 $receipt -notmatch '(?m)^r4_recovery_required=false\s*$' -or
