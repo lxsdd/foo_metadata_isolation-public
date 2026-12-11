@@ -250,6 +250,144 @@ try {
         Write-Host "MMS_DISCOGGER_METADATA_ISOLATION_TRI_COLOAD_$Architecture=PASS"
     }
 
+    # Discover native owned dialogs by HWND, not by the desktop UIA tree:
+    # an owned modal MessageBox need not appear as a root UIA child. Verify
+    # actual HWND/PID, native text and accessible name/role before clicking.
+    function Initialize-R4RecoveryWarningObserver {
+        if ('MetadataIsolationRecoveryWarningObserver' -as [type]) { return }
+        Add-Type -AssemblyName UIAutomationClient
+        Add-Type -AssemblyName UIAutomationTypes
+        Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class MetadataIsolationRecoveryWarningObserver {
+    delegate bool Visitor(IntPtr hwnd,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Visitor callback,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr hwnd,Visitor callback,IntPtr data);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr hwnd,StringBuilder text,int capacity);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd,StringBuilder text,int capacity);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd,int id);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr hwnd);
+    [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern IntPtr SendText(IntPtr hwnd,uint msg,IntPtr wparam,StringBuilder text,uint flags,uint timeout,out IntPtr result);
+    [DllImport("user32.dll",EntryPoint="PostMessageW",SetLastError=true)]
+    static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr wparam,IntPtr lparam);
+    [ComImport,Guid("618736e0-3c3d-11cf-810c-00aa00389b71"),InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
+    public interface AccessibleName { [DispId(-5003)] string this[object child] {get;} }
+    [ComImport,Guid("618736e0-3c3d-11cf-810c-00aa00389b71"),InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
+    public interface AccessibleRole { [DispId(-5006)] object this[object child] {get;} }
+    [DllImport("oleacc.dll",ExactSpelling=true)]
+    static extern int AccessibleObjectFromWindow(IntPtr hwnd,int objectId,ref Guid iid,
+        [MarshalAs(UnmanagedType.Interface)] out AccessibleName accessible);
+    const string Title="Metadata Isolation - Recovery required";
+    static string ClassName(IntPtr hwnd) {
+        var b=new StringBuilder(128); GetClassNameW(hwnd,b,b.Capacity); return b.ToString();
+    }
+    static string Caption(IntPtr hwnd) {
+        var b=new StringBuilder(256); GetWindowTextW(hwnd,b,b.Capacity); return b.ToString();
+    }
+    static bool Owned(IntPtr hwnd,uint pid) {
+        uint actual; return hwnd!=IntPtr.Zero && GetWindowThreadProcessId(hwnd,out actual)!=0 && actual==pid;
+    }
+    static void RequireOwned(IntPtr hwnd,uint pid) {
+        if(!Owned(hwnd,pid) || !IsWindowVisible(hwnd))
+            throw new InvalidOperationException("Recovery control is not visible in the disposable host");
+    }
+    public static IntPtr Find(uint pid) {
+        var matches=new List<IntPtr>();
+        if(!EnumWindows((hwnd,unused)=>{
+            if(Owned(hwnd,pid) && Caption(hwnd)==Title) matches.Add(hwnd);
+            return true;
+        },IntPtr.Zero)) throw new InvalidOperationException("Recovery HWND enumeration failed");
+        if(matches.Count>1) throw new InvalidOperationException("Ambiguous native recovery warning");
+        if(matches.Count==0) return IntPtr.Zero;
+        if(ClassName(matches[0])!="#32770")
+            throw new InvalidOperationException("Unexpected recovery warning window class");
+        return matches[0];
+    }
+    public static string NativeText(IntPtr hwnd,uint pid) {
+        RequireOwned(hwnd,pid);
+        var b=new StringBuilder(32768); IntPtr result;
+        if(SendText(hwnd,0x000D,new IntPtr(b.Capacity),b,2,3000,out result)==IntPtr.Zero ||
+           result.ToInt64()>=b.Capacity-1)
+            throw new InvalidOperationException("Native recovery control text unavailable or truncated");
+        return b.ToString();
+    }
+    public static IntPtr Body(IntPtr dialog,uint pid) {
+        RequireOwned(dialog,pid);
+        var candidates=new List<IntPtr>();
+        EnumChildWindows(dialog,(hwnd,unused)=>{
+            if(Owned(hwnd,pid) && IsWindowVisible(hwnd) && ClassName(hwnd)=="Static")
+                candidates.Add(hwnd);
+            return true;
+        },IntPtr.Zero);
+        var matches=new List<IntPtr>();
+        foreach(var hwnd in candidates) {
+            if(NativeText(hwnd,pid).Contains("CRITICAL: Metadata Isolation could not confirm complete recovery."))
+                matches.Add(hwnd);
+        }
+        if(matches.Count!=1) throw new InvalidOperationException("Unique native recovery warning body missing");
+        return matches[0];
+    }
+    public static IntPtr AcknowledgeButton(IntPtr dialog,uint pid) {
+        RequireOwned(dialog,pid);
+        var button=GetDlgItem(dialog,1);
+        RequireOwned(button,pid);
+        if(ClassName(button)!="Button" || GetDlgCtrlID(button)!=1 || !IsWindowEnabled(button))
+            throw new InvalidOperationException("Native recovery acknowledgement is not enabled IDOK");
+        return button;
+    }
+    public static string MsaaName(IntPtr hwnd,uint pid,int expectedRole) {
+        RequireOwned(hwnd,pid);
+        var iid=new Guid("618736e0-3c3d-11cf-810c-00aa00389b71");
+        AccessibleName accessible=null;
+        if(AccessibleObjectFromWindow(hwnd,-4,ref iid,out accessible)!=0 || accessible==null)
+            throw new InvalidOperationException("Recovery control has no MSAA client object");
+        try {
+            object role=((AccessibleRole)accessible)[0];
+            if(role==null || Convert.ToInt32(role)!=expectedRole)
+                throw new InvalidOperationException("Recovery control MSAA role mismatch");
+            return accessible[0];
+        } finally { Marshal.ReleaseComObject(accessible); }
+    }
+    public static void Click(IntPtr dialog,IntPtr button,uint pid) {
+        if(Find(pid)!=dialog || AcknowledgeButton(dialog,pid)!=button)
+            throw new InvalidOperationException("Recovery warning identity changed before acknowledgement");
+        if(!PostMessage(button,0x00F5,IntPtr.Zero,IntPtr.Zero))
+            throw new InvalidOperationException("Native recovery acknowledgement dispatch failed");
+    }
+}
+'@
+    }
+    function Get-R4AccessibleControl([IntPtr]$hwnd,[uint32]$ownerPid,[string]$nativeText,[bool]$isButton) {
+        $expectedType = if ($isButton) { [System.Windows.Automation.ControlType]::Button } else { [System.Windows.Automation.ControlType]::Text }
+        $normalized = ($nativeText -replace '\s+',' ').Trim()
+        try {
+            $element = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+            if ($null -ne $element -and $element.Current.ProcessId -eq $ownerPid -and
+                $element.Current.ControlType -eq $expectedType -and
+                -not [string]::IsNullOrWhiteSpace($element.Current.Name) -and
+                ($element.Current.Name -replace '\s+',' ').Trim() -ceq $normalized) {
+                return @{ Text=$element.Current.Name; Provider='UIA' }
+            }
+        } catch {
+            # An unavailable UIA provider is not a PASS. Require independent
+            # positive MSAA client-name/role evidence for this same HWND below.
+        }
+        $role = if ($isButton) { 43 } else { 41 }
+        $name = [MetadataIsolationRecoveryWarningObserver]::MsaaName($hwnd,$ownerPid,$role)
+        if ([string]::IsNullOrWhiteSpace($name) -or ($name -replace '\s+',' ').Trim() -cne $normalized) {
+            throw 'Recovery accessible name does not equal the native control text'
+        }
+        return @{ Text=$name; Provider='MSAA' }
+    }
+
     function Invoke-IsolatedProbe([string]$token,[string]$secondSource='') {
         $inventoryBaseline = $null
         if ($token -ceq '/metadata-isolation-probe-embedded-cue-inventory') {
@@ -258,6 +396,16 @@ try {
         }
         $report = "$source.metadata-isolation-probe.txt"
         if (Test-Path -LiteralPath $report) { throw "Refusing stale report: $token" }
+        $inspectWarning = $token -ceq '/metadata-isolation-probe-r4-finalize-changed'
+        $warningText = $null
+        $warningHandle = [IntPtr]::Zero
+        $warningProviders = @()
+        if ($inspectWarning) {
+            Initialize-R4RecoveryWarningObserver
+            if ([MetadataIsolationRecoveryWarningObserver]::Find([uint32]$process.Id) -ne [IntPtr]::Zero) {
+                throw 'Refusing stale native recovery warning before probe'
+            }
+        }
         $arguments = @($token,('"' + $source + '"'))
         if ($secondSource) { $arguments += ('"' + $secondSource + '"') }
         $launcher = Start-Process -FilePath $exe -WorkingDirectory $portable -ArgumentList $arguments -PassThru
@@ -265,43 +413,29 @@ try {
         if ($launcher.ExitCode -ne 0) { throw "Probe launcher failed: $token" }
         $last = -1L
         $stable = 0
-        $warningText = $null
-        $inspectWarning = $token -ceq '/metadata-isolation-probe-r4-finalize-changed'
-        if ($inspectWarning) {
-            Add-Type -AssemblyName UIAutomationClient
-            Add-Type -AssemblyName UIAutomationTypes
-        }
         for ($i=0; $i -lt 1200; $i++) {
             if ($inspectWarning -and $null -eq $warningText) {
-                $pidCondition = [System.Windows.Automation.PropertyCondition]::new(
-                    [System.Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$process.Id)
-                $nameCondition = [System.Windows.Automation.PropertyCondition]::new(
-                    [System.Windows.Automation.AutomationElement]::NameProperty,'Metadata Isolation - Recovery required')
-                $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
-                    [System.Windows.Automation.TreeScope]::Children,
-                    [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@($pidCondition,$nameCondition)))
-                if ($windows.Count -gt 1) { throw 'R4 ambiguous recovery warning windows' }
-                if ($windows.Count -eq 1) {
-                    $dialog = $windows.Item(0)
-                    $textCondition = [System.Windows.Automation.PropertyCondition]::new(
-                        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-                        [System.Windows.Automation.ControlType]::Text)
-                    $texts = $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants,$textCondition)
-                    $warningText = (@($texts | ForEach-Object { $_.Current.Name }) -join "`n")
-                    if ($warningText -notmatch 'could not confirm complete recovery' -or
-                        $warningText -notmatch 'Do not modify the affected files further' -or
-                        $warningText -notmatch 'No automatic restore will run on restart' -or
-                        $warningText -notmatch 'Keep this folder until recovery has been verified') {
-                        throw 'R4 actual UIA warning does not state the uncertain recovery contract'
+                $warningHandle = [MetadataIsolationRecoveryWarningObserver]::Find([uint32]$process.Id)
+                if ($warningHandle -ne [IntPtr]::Zero -and
+                    [MetadataIsolationRecoveryWarningObserver]::IsWindowVisible($warningHandle)) {
+                    Write-Host "R4_NATIVE_RECOVERY_WARNING_HWND_FOUND_$Architecture"
+                    $body = [MetadataIsolationRecoveryWarningObserver]::Body($warningHandle,[uint32]$process.Id)
+                    $button = [MetadataIsolationRecoveryWarningObserver]::AcknowledgeButton($warningHandle,[uint32]$process.Id)
+                    $nativeText = [MetadataIsolationRecoveryWarningObserver]::NativeText($body,[uint32]$process.Id)
+                    $buttonText = [MetadataIsolationRecoveryWarningObserver]::NativeText($button,[uint32]$process.Id)
+                    if ($nativeText -notmatch 'could not confirm complete recovery' -or
+                        $nativeText -notmatch 'Do not modify the affected files further' -or
+                        $nativeText -notmatch 'No automatic restore will run on restart' -or
+                        $nativeText -notmatch 'Keep this folder until recovery has been verified' -or
+                        $buttonText -cne 'OK') {
+                        throw 'R4 actual native warning does not state the uncertain recovery contract'
                     }
-                    $buttonCondition = [System.Windows.Automation.PropertyCondition]::new(
-                        [System.Windows.Automation.AutomationElement]::AutomationIdProperty,'1')
-                    $button = $dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$buttonCondition)
-                    if ($null -eq $button -or -not $button.Current.IsEnabled -or
-                        $button.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button) {
-                        throw 'R4 native warning acknowledgement missing'
-                    }
-                    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    $bodyAccess = Get-R4AccessibleControl $body ([uint32]$process.Id) $nativeText $false
+                    $buttonAccess = Get-R4AccessibleControl $button ([uint32]$process.Id) $buttonText $true
+                    $warningProviders = @($bodyAccess.Provider,$buttonAccess.Provider)
+                    $warningText = $bodyAccess.Text
+                    Write-Host ('R4_NATIVE_RECOVERY_WARNING_PROVIDERS=' + ($warningProviders -join ','))
+                    [MetadataIsolationRecoveryWarningObserver]::Click($warningHandle,$button,[uint32]$process.Id)
                 }
             }
             if (Test-Path -LiteralPath $report) {
@@ -314,7 +448,13 @@ try {
             $process.Refresh()
             if ($process.HasExited) { throw "Host exited during $token" }
         }
-        if ($stable -lt 4) { throw "Probe report timeout: $token" }
+        if ($stable -lt 4) {
+            if ($inspectWarning) {
+                Write-Host ("R4_RECOVERY_WARNING_TIMEOUT: hwnd_seen={0}; accessible_body_seen={1}; provider_count={2}" -f
+                    ($warningHandle -ne [IntPtr]::Zero),($null -ne $warningText),$warningProviders.Count)
+            }
+            throw "Probe report timeout: $token"
+        }
         if ($inspectWarning) {
             $warningReceipt = Get-Content -LiteralPath $report -Raw
             $folder = [regex]::Match($warningReceipt,'(?m)^r4_recovery_directory=([^\r\n]+)')
@@ -322,7 +462,16 @@ try {
                 $warningText.IndexOf($folder.Groups[1].Value,[StringComparison]::OrdinalIgnoreCase) -lt 0) {
                 throw 'R4 real UIA warning did not expose the exact retained recovery folder'
             }
-            Write-Host "R4_NATIVE_RECOVERY_WARNING_UIA_$Architecture=PASS"
+            if ([MetadataIsolationRecoveryWarningObserver]::Find([uint32]$process.Id) -ne [IntPtr]::Zero) {
+                throw 'R4 recovery acknowledgement did not dismiss the actual warning'
+            }
+            if ($warningProviders.Count -ne 2) { throw 'R4 missing actual accessibility provider evidence' }
+            if ($warningProviders -notcontains 'MSAA') {
+                Write-Host "R4_NATIVE_RECOVERY_WARNING_UIA_$Architecture=PASS"
+            } else {
+                Write-Host "R4_NATIVE_RECOVERY_WARNING_MSAA_FALLBACK_$Architecture=PASS"
+            }
+            Write-Host "R4_NATIVE_RECOVERY_WARNING_ACCESSIBILITY_$Architecture=PASS"
         }
         if ($null -ne $inventoryBaseline) { Assert-ReadonlyInventoryUnchanged $inventoryBaseline }
         return $report
