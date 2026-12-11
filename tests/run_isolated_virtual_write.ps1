@@ -337,11 +337,26 @@ public static class MetadataIsolationRecoveryWarningObserver {
     }
     public static IntPtr AcknowledgeButton(IntPtr dialog,uint pid) {
         RequireOwned(dialog,pid);
-        var button=GetDlgItem(dialog,1);
+        // Hosted native dialogs may expose actual buttons with unmapped
+        // IDs. As with the qualified timing review, identify the visible
+        // descendant by native class/caption, never by IDOK alone.
+        var candidates=new List<IntPtr>();
+        EnumChildWindows(dialog,(hwnd,unused)=>{
+            if(Owned(hwnd,pid) && IsWindowVisible(hwnd) && ClassName(hwnd)=="Button")
+                candidates.Add(hwnd);
+            return true;
+        },IntPtr.Zero);
+        if(candidates.Count>1)
+            throw new InvalidOperationException("Recovery warning has ambiguous visible native actions");
+        if(candidates.Count==0) return IntPtr.Zero;
+        var button=candidates[0];
+        if(NativeText(button,pid)!="OK")
+            throw new InvalidOperationException("Recovery warning has unexpected visible native action");
+        return IsWindowEnabled(button)?button:IntPtr.Zero;
+    }
+    public static int ObservedButtonId(IntPtr button,uint pid) {
         RequireOwned(button,pid);
-        if(ClassName(button)!="Button" || GetDlgCtrlID(button)!=1 || !IsWindowEnabled(button))
-            throw new InvalidOperationException("Native recovery acknowledgement is not enabled IDOK");
-        return button;
+        return GetDlgCtrlID(button);
     }
     public static string MsaaName(IntPtr hwnd,uint pid,int expectedRole) {
         RequireOwned(hwnd,pid);
@@ -400,6 +415,8 @@ public static class MetadataIsolationRecoveryWarningObserver {
         $warningText = $null
         $warningHandle = [IntPtr]::Zero
         $warningProviders = @()
+        $warningWindowSeen = $false
+        $warningButtonSeen = $false
         if ($inspectWarning) {
             Initialize-R4RecoveryWarningObserver
             if ([MetadataIsolationRecoveryWarningObserver]::Find([uint32]$process.Id) -ne [IntPtr]::Zero) {
@@ -418,9 +435,23 @@ public static class MetadataIsolationRecoveryWarningObserver {
                 $warningHandle = [MetadataIsolationRecoveryWarningObserver]::Find([uint32]$process.Id)
                 if ($warningHandle -ne [IntPtr]::Zero -and
                     [MetadataIsolationRecoveryWarningObserver]::IsWindowVisible($warningHandle)) {
-                    Write-Host "R4_NATIVE_RECOVERY_WARNING_HWND_FOUND_$Architecture"
-                    $body = [MetadataIsolationRecoveryWarningObserver]::Body($warningHandle,[uint32]$process.Id)
+                    if (-not $warningWindowSeen) {
+                        Write-Host "R4_NATIVE_RECOVERY_WARNING_HWND_FOUND_$Architecture"
+                        $warningWindowSeen = $true
+                    }
                     $button = [MetadataIsolationRecoveryWarningObserver]::AcknowledgeButton($warningHandle,[uint32]$process.Id)
+                    if ($button -eq [IntPtr]::Zero) {
+                        # A visible root is not necessarily a fully initialized
+                        # modal. Bounded polling must not click a hidden control.
+                        Start-Sleep -Milliseconds 100
+                        $process.Refresh()
+                        if ($process.HasExited) { throw 'Host exited while awaiting native recovery acknowledgement' }
+                        continue
+                    }
+                    $warningButtonSeen = $true
+                    Write-Host ("R4_NATIVE_RECOVERY_WARNING_BUTTON_FOUND_{0}; observed_id={1}" -f
+                        $Architecture,([MetadataIsolationRecoveryWarningObserver]::ObservedButtonId($button,[uint32]$process.Id)))
+                    $body = [MetadataIsolationRecoveryWarningObserver]::Body($warningHandle,[uint32]$process.Id)
                     $nativeText = [MetadataIsolationRecoveryWarningObserver]::NativeText($body,[uint32]$process.Id)
                     $buttonText = [MetadataIsolationRecoveryWarningObserver]::NativeText($button,[uint32]$process.Id)
                     if ($nativeText -notmatch 'could not confirm complete recovery' -or
@@ -450,8 +481,8 @@ public static class MetadataIsolationRecoveryWarningObserver {
         }
         if ($stable -lt 4) {
             if ($inspectWarning) {
-                Write-Host ("R4_RECOVERY_WARNING_TIMEOUT: hwnd_seen={0}; accessible_body_seen={1}; provider_count={2}" -f
-                    ($warningHandle -ne [IntPtr]::Zero),($null -ne $warningText),$warningProviders.Count)
+                Write-Host ("R4_RECOVERY_WARNING_TIMEOUT: hwnd_seen={0}; button_seen={1}; accessible_body_seen={2}; provider_count={3}" -f
+                    $warningWindowSeen,$warningButtonSeen,($null -ne $warningText),$warningProviders.Count)
             }
             throw "Probe report timeout: $token"
         }
@@ -460,7 +491,7 @@ public static class MetadataIsolationRecoveryWarningObserver {
             $folder = [regex]::Match($warningReceipt,'(?m)^r4_recovery_directory=([^\r\n]+)')
             if ($null -eq $warningText -or -not $folder.Success -or
                 $warningText.IndexOf($folder.Groups[1].Value,[StringComparison]::OrdinalIgnoreCase) -lt 0) {
-                throw 'R4 real UIA warning did not expose the exact retained recovery folder'
+                throw 'R4 real accessible warning did not expose the exact retained recovery folder'
             }
             if ([MetadataIsolationRecoveryWarningObserver]::Find([uint32]$process.Id) -ne [IntPtr]::Zero) {
                 throw 'R4 recovery acknowledgement did not dismiss the actual warning'
