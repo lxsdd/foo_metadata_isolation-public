@@ -34,6 +34,7 @@ private:
     void reset() noexcept;
 
     HWND m_window = nullptr;
+    HWND m_dialog = nullptr;
     size_t m_registered_count = 0;
 };
 
@@ -43,8 +44,20 @@ struct tooltip_runtime_probe_result {
     size_t registered_count = 0;
     bool texts_match = false;
     bool distinct_mapping = false;
+    bool parent_visible = false;
+    bool parent_foreground = false;
+    bool cursor_inside = false;
+    bool mouse_event_sent = false;
+    bool current_tool_present = false;
+    bool forced_popup_visible = false;
     bool hover_appeared = false;
     bool hover_dismissed = false;
+    bool mouse_leave_event_sent = false;
+    bool cursor_outside = false;
+    bool nested_control_registered = false;
+    bool child_dialog_registered = false;
+    bool scope_rejections_preserved = false;
+    bool partial_registration_reset = false;
     bool unicode_roundtrip = false;
     bool dark_mode_requested = false;
     unsigned dpi = 0;

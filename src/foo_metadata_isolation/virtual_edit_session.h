@@ -21,13 +21,18 @@ struct virtual_timing_edit_request {
     cue_timing_edit edit;
 };
 #if defined(FB2K_ENABLE_TEST_PROBES)
+enum class recovery_test_fault {
+    none, restore_denied, backup_corrupt, backup_foreign, backup_unreadable,
+    postrestore_unverified, partial_install, foreign_target, finalize_changed, finalize_failure, finalize_lock_cancel
+};
 bool run_virtual_edit_session_diagnostic(
     metadb_handle_list_cref selection,
     const char* context_command_name,
     bool commit,
     pfc::string_base& report,
     bool fail_after_first_install = false,
-    bool apply_supported_changes = true);
+    bool apply_supported_changes = true,
+    recovery_test_fault fault = recovery_test_fault::none);
 bool run_virtual_projection_benchmark_diagnostic(
     metadb_handle_list_cref selection,
     bool complete_transaction,

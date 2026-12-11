@@ -3,6 +3,8 @@
 #include "metadata_diff.h"
 #include "physical_metadata_audit.h"
 
+#include <helpers/cue_parser.h>
+
 #include <algorithm>
 #include <cctype>
 
@@ -120,24 +122,21 @@ void compare_field(
     std::string cue_value;
     const cue_compare_state cue_state =
         read_unique_global_cue_value(cue, canonical_field, cue_value);
-    if (cue_state == cue_compare_state::ambiguous) {
+    // Physical ambiguity does not depend on an optional global Cue value.
+    if (cue_state == cue_compare_state::ambiguous || physical.multivalue) {
+        if (cue_state == cue_compare_state::unique) cue_display = cue_value;
         append_list(review, display_name);
         return;
     }
     if (cue_state != cue_compare_state::unique) return;
     cue_display = cue_value;
     if (!physical.present) return;
-    if (physical.multivalue) {
-        append_list(review, display_name);
-        return;
-    }
     if (physical.single != cue_value) append_list(differences, display_name);
 }
 
 physical_audit_row audit_one(
     const metadb_handle_ptr& target,
-    const file_info& physical,
-    const std::string& cue) {
+    const file_info& physical) {
     physical_audit_row row;
     row.target = target;
     row.path = target->get_path();
@@ -145,7 +144,7 @@ physical_audit_row audit_one(
     row.format = extension_name(row.path.c_str());
 
     const physical_audit_assessment assessment =
-        assess_physical_metadata(physical, cue);
+        assess_physical_metadata(physical);
     row.artist = assessment.artist;
     row.album_artist = assessment.album_artist;
     row.album = assessment.album;
@@ -212,17 +211,54 @@ physical_audit_assessment assess_physical_metadata(
         result.review_reason = "CUESHEET syntax / global scope";
     }
 
-    if (missing_groups == 4) {
+    // An ambiguous physical/Cue value requires explicit review even if other
+    // physical core fields are missing. Otherwise INCOMPLETE (or EMPTY) masks
+    // the ambiguity and a Problems-only audit can mislead the operator.
+    if (!result.review_reason.empty()) {
+        result.status = physical_audit_status::review;
+    } else if (missing_groups == 4) {
         result.status = physical_audit_status::empty;
     } else if (missing_groups != 0) {
         result.status = physical_audit_status::incomplete;
-    } else if (!result.review_reason.empty()) {
-        result.status = physical_audit_status::review;
     } else if (!result.cue_differences.empty()) {
         result.status = physical_audit_status::mismatch;
     } else {
         result.status = physical_audit_status::ok;
     }
+    return result;
+}
+
+physical_audit_assessment assess_physical_metadata(const file_info& physical) {
+    const size_t cue_index = physical.meta_find("CUESHEET");
+    if (cue_index == SIZE_MAX)
+        return assess_physical_metadata(physical, std::string{});
+    const size_t count = physical.meta_enum_value_count(cue_index);
+    if (count == 1 && has_non_ascii_space(physical.meta_enum_value(cue_index, 0))) {
+        const char* cue = physical.meta_enum_value(cue_index, 0);
+        physical_audit_assessment result = assess_physical_metadata(physical, cue);
+        // Matching album globals alone do not prove a usable Cue document.
+        // Reuse the host's read-only parser, not the stricter single-timeline
+        // timing editor: valid multi-file Cue indexes may restart from zero.
+        try {
+            cue_parser::t_cue_entry_list tracks;
+            cue_parser::parse(cue, tracks);
+            if (tracks.get_count() == 0) {
+                append_list(result.review_reason, "CUESHEET has no audio tracks");
+            }
+        } catch (const std::exception&) {
+            append_list(result.review_reason, "CUESHEET structure (foobar2000 parser)");
+        }
+        if (!result.review_reason.empty()) result.status = physical_audit_status::review;
+        return result;
+    }
+
+    // Do not select or parse one member of ambiguous Cue metadata. Retain the
+    // real physical values and missing-field assessment for the review row.
+    physical_audit_assessment result = assess_physical_metadata(physical, std::string{});
+    result.status = physical_audit_status::review;
+    result.review_reason = count == 0 ? "Physical CUESHEET has no value" :
+        count != 1 ? "Physical CUESHEET has multiple values" :
+        "Physical CUESHEET is empty";
     return result;
 }
 
@@ -272,23 +308,8 @@ physical_audit_batch audit_physical_metadata(
 
             const size_t cue_index = physical.meta_find("CUESHEET");
             if (cue_index == SIZE_MAX) continue;
-            const size_t cue_values = physical.meta_enum_value_count(cue_index);
             ++output.textual_cue_sources;
-
-            if (cue_values != 1) {
-                physical_audit_row row;
-                row.target = target;
-                row.path = target->get_path();
-                split_path(row.path.c_str(), row.folder, row.file_name);
-                row.format = extension_name(row.path.c_str());
-                row.status = physical_audit_status::review;
-                row.review_reason = "Physical CUESHEET has multiple values";
-                output.rows.push_back(std::move(row));
-                continue;
-            }
-
-            output.rows.push_back(audit_one(
-                target, physical, physical.meta_enum_value(cue_index, 0)));
+            output.rows.push_back(audit_one(target, physical));
         } catch (const exception_aborted&) {
             throw;
         } catch (const std::exception&) {
