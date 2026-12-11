@@ -265,7 +265,45 @@ try {
         if ($launcher.ExitCode -ne 0) { throw "Probe launcher failed: $token" }
         $last = -1L
         $stable = 0
+        $warningText = $null
+        $inspectWarning = $token -ceq '/metadata-isolation-probe-r4-finalize-changed'
+        if ($inspectWarning) {
+            Add-Type -AssemblyName UIAutomationClient
+            Add-Type -AssemblyName UIAutomationTypes
+        }
         for ($i=0; $i -lt 1200; $i++) {
+            if ($inspectWarning -and $null -eq $warningText) {
+                $pidCondition = [System.Windows.Automation.PropertyCondition]::new(
+                    [System.Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$process.Id)
+                $nameCondition = [System.Windows.Automation.PropertyCondition]::new(
+                    [System.Windows.Automation.AutomationElement]::NameProperty,'Metadata Isolation - Recovery required')
+                $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
+                    [System.Windows.Automation.TreeScope]::Children,
+                    [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@($pidCondition,$nameCondition)))
+                if ($windows.Count -gt 1) { throw 'R4 ambiguous recovery warning windows' }
+                if ($windows.Count -eq 1) {
+                    $dialog = $windows.Item(0)
+                    $textCondition = [System.Windows.Automation.PropertyCondition]::new(
+                        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                        [System.Windows.Automation.ControlType]::Text)
+                    $texts = $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants,$textCondition)
+                    $warningText = (@($texts | ForEach-Object { $_.Current.Name }) -join "`n")
+                    if ($warningText -notmatch 'could not confirm complete recovery' -or
+                        $warningText -notmatch 'Do not modify the affected files further' -or
+                        $warningText -notmatch 'No automatic restore will run on restart' -or
+                        $warningText -notmatch 'Keep this folder until recovery has been verified') {
+                        throw 'R4 actual UIA warning does not state the uncertain recovery contract'
+                    }
+                    $buttonCondition = [System.Windows.Automation.PropertyCondition]::new(
+                        [System.Windows.Automation.AutomationElement]::AutomationIdProperty,'1')
+                    $button = $dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$buttonCondition)
+                    if ($null -eq $button -or -not $button.Current.IsEnabled -or
+                        $button.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button) {
+                        throw 'R4 native warning acknowledgement missing'
+                    }
+                    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                }
+            }
             if (Test-Path -LiteralPath $report) {
                 $length = (Get-Item -LiteralPath $report).Length
                 if ($length -gt 0 -and $length -eq $last) { $stable++ } else { $stable = 0 }
@@ -277,6 +315,15 @@ try {
             if ($process.HasExited) { throw "Host exited during $token" }
         }
         if ($stable -lt 4) { throw "Probe report timeout: $token" }
+        if ($inspectWarning) {
+            $warningReceipt = Get-Content -LiteralPath $report -Raw
+            $folder = [regex]::Match($warningReceipt,'(?m)^r4_recovery_directory=([^\r\n]+)')
+            if ($null -eq $warningText -or -not $folder.Success -or
+                $warningText.IndexOf($folder.Groups[1].Value,[StringComparison]::OrdinalIgnoreCase) -lt 0) {
+                throw 'R4 real UIA warning did not expose the exact retained recovery folder'
+            }
+            Write-Host "R4_NATIVE_RECOVERY_WARNING_UIA_$Architecture=PASS"
+        }
         if ($null -ne $inventoryBaseline) { Assert-ReadonlyInventoryUnchanged $inventoryBaseline }
         return $report
     }
@@ -749,7 +796,7 @@ try {
     Write-Host "R4_NATIVE_NOOP_$Architecture=PASS"
     $r4Retained = @()
     $r4Cases = @('restore-denied','backup-corrupt','backup-foreign','backup-unreadable',
-        'postrestore-unverified','partial-install','foreign-target','finalize-changed','finalize-failure')
+        'postrestore-unverified','partial-install','foreign-target','finalize-changed','finalize-failure','finalize-lock-cancel')
     foreach ($fault in $r4Cases) {
         $caseDir = Join-Path $root ('r4-' + $fault)
         $source = Join-Path $caseDir 'track-01.mp3'
@@ -766,6 +813,16 @@ try {
             # Runner-local synthetic report only; no recovery path in public output.
             $receipt -split '\r?\n' | Where-Object { $_ -match '^(write_result|diagnostic_prepared|diagnostic_committable|diagnostic_committed|r4_attempted|r4_restored|r4_recovery_required|r4_cleanup_retained|error)=' } | ForEach-Object { Write-Host ('R4_PROBE: ' + $_) }
             throw "R4 actual transaction not exercised: $fault"
+        }
+        if ($fault -in @('finalize-changed','finalize-failure','finalize-lock-cancel')) {
+            if ($receipt -notmatch '(?m)^r4_reentry_rejected=true\s*$') {
+                throw 'R4 production command reentry fence did not reject all five calls'
+            }
+            Write-Host ('R4_NATIVE_FINALIZATION_REENTRY_' + $fault.ToUpperInvariant().Replace('-','_') + '_' + $Architecture + '=PASS')
+        }
+        if ($fault -ceq 'finalize-lock-cancel' -and
+            $receipt -notmatch '(?m)^r4_lock_cancel_verified=true\s*$') {
+            throw 'R4 actual contended SDK lock cancellation was not observed'
         }
         if ($fault -ceq 'finalize-failure') {
             if ($receipt -notmatch '(?m)^r4_restored=1\s*$' -or
@@ -883,7 +940,7 @@ try {
 
     # A new genuine host calls actual startup cleanup on prior dead-process
     # session directories. Check retained data by independent SHA256 afterwards.
-    if ($r4Retained.Count -ne 8) { throw 'Incomplete R4 retained cases' }
+    if ($r4Retained.Count -ne 9) { throw 'Incomplete R4 retained cases' }
     # Legacy/crash-before-intent directory with no durable outcome: never
     # infer that a dead process makes its backup disposable.
     $legacyDir = Join-Path $sessionTemp ('foo_metadata_isolation-' + $process.Id + '-1-99999')

@@ -242,13 +242,14 @@ class ThreeComponentCurrentSourceTests(unittest.TestCase):
         diagnostic = (ROOT / "src/foo_metadata_isolation/diagnostics.cpp").read_text(encoding="utf-8")
         dispatch = diagnostic.split("} else if (m_mode == probe_mode::run_production_shadow_title ||", 1)[1].split("metadb_handle_list virtual_tracks;", 1)[0]
         invocation = diagnostic.split(": run_virtual_edit_session_diagnostic(", 1)[1].split("r4_fault);", 1)[0]
-        for fault in ("restore_denied", "backup_corrupt", "backup_foreign", "backup_unreadable", "postrestore_unverified", "partial_install", "foreign_target", "finalize_changed", "finalize_failure"):
+        for fault in ("restore_denied", "backup_corrupt", "backup_foreign", "backup_unreadable", "postrestore_unverified", "partial_install", "foreign_target", "finalize_changed", "finalize_failure", "finalize_lock_cancel"):
             self.assertIn("m_mode == probe_mode::run_r4_" + fault + " ||", dispatch)
             self.assertNotIn("m_mode == probe_mode::run_r4_" + fault + " ||", invocation)
             self.assertIn("case probe_mode::run_r4_" + fault + ": r4_fault = recovery_test_fault::" + fault, diagnostic)
             self.assertIn('"/metadata-isolation-probe-r4-' + fault.replace("_", "-") + '"', diagnostic)
         self.assertIn("r4_fault != recovery_test_fault::finalize_changed &&", invocation)
-        self.assertIn("r4_fault != recovery_test_fault::finalize_failure)", invocation)
+        self.assertIn("r4_fault != recovery_test_fault::finalize_failure &&", invocation)
+        self.assertIn("r4_fault != recovery_test_fault::finalize_lock_cancel)", invocation)
 
     def test_host_runtime_pin_drift_rejected(self):
         host = HOST_SCRIPT.read_text(encoding="utf-8")

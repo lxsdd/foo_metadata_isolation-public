@@ -19,6 +19,9 @@
 #include <set>
 #include <string>
 #include <vector>
+#if defined(FB2K_ENABLE_TEST_PROBES)
+#include <thread>
+#endif
 
 namespace metadata_isolation {
 namespace {
@@ -640,6 +643,11 @@ void validate_exposed_timing(
     }
 }
 
+#if defined(FB2K_ENABLE_TEST_PROBES)
+class virtual_edit_session;
+bool verify_recovery_command_fence(const virtual_edit_session* expected, metadb_handle_list_cref selection);
+#endif
+
 class virtual_edit_session {
 public:
     explicit virtual_edit_session(
@@ -720,7 +728,9 @@ public:
         pfc::string_formatter report;
         report << "r4_attempted=" << attempted << "\nr4_restored=" << restored
                << "\nr4_recovery_required=" << (recovery_required() ? "true" : "false")
-               << "\nr4_cleanup_retained=" << (!m_directory.empty() ? "true" : "false") << "\n";
+               << "\nr4_cleanup_retained=" << (!m_directory.empty() ? "true" : "false")
+               << "\nr4_reentry_rejected=" << (m_recovery_reentry_verified ? "true" : "false")
+               << "\nr4_lock_cancel_verified=" << (m_recovery_lock_cancel_verified ? "true" : "false") << "\n";
         if (!m_directory.empty()) report << "r4_recovery_directory=" << recovery_directory().c_str() << "\n";
         output.add_string(report.c_str());
     }
@@ -2231,7 +2241,9 @@ public:
         try {
 #if defined(FB2K_ENABLE_TEST_PROBES)
             if (m_recovery_fault == recovery_test_fault::finalize_changed ||
-                m_recovery_fault == recovery_test_fault::finalize_failure) {
+                m_recovery_fault == recovery_test_fault::finalize_failure ||
+                m_recovery_fault == recovery_test_fault::finalize_lock_cancel) {
+                m_recovery_reentry_verified = verify_recovery_command_fence(this, m_selection);
                 if (m_recovery_fault == recovery_test_fault::finalize_changed) {
                     for (const auto& doc : m_documents) {
                         if (doc.mutation_attempted) { recovery_test_damage_file(doc.native_path); break; }
@@ -2350,9 +2362,14 @@ public:
                     [this, order](threaded_process_status&, abort_callback& abort) {
                         try {
                             std::vector<file_lock_ptr> locks;
-                            for (size_t index : order)
-                                locks.push_back(file_lock_manager::get()->acquire_write(
+                            for (size_t index : order) {
+                                abort.check();
+                                locks.push_back(acquire_recovery_write_lock(
                                     m_documents[index].path.c_str(), abort));
+                            }
+                            // Cancellation is honored before restore starts, never
+                            // in the middle of copying or verifying original bytes.
+                            abort.check();
                             m_log.standard("rollback.locks_reacquired", {log_count("documents", order.size())});
                             rollback_from_backups(order);
                         } catch (...) { m_rollback_failed = true; }
@@ -2361,6 +2378,18 @@ public:
                         threaded_process::flag_show_abort | threaded_process::flag_show_progress,
                         core_api::get_main_window(), "Recovering virtual metadata")) m_rollback_failed = true;
             } catch (...) { m_rollback_failed = true; }
+            if (m_rollback_failed) {
+                // Acquisition/cancellation can prevent rollback_from_backups
+                // from running at all. Preserve the durable intent and, when
+                // possible, record an explicit uncertain outcome for each target.
+                for (size_t index : order) {
+                    if (m_documents[index].recovery_verified) continue;
+                    try {
+                        write_recovery_record("recovery-" + std::to_string(index + 1) + ".result.txt",
+                            "state=recovery_required\n");
+                    } catch (...) { /* Existing intent/result remains authoritative evidence. */ }
+                }
+            }
             m_committed = false;
             note_blocking(m_rollback_failed ? "ROLLBACK_FAILED" : "FINALIZATION_FAILED");
             m_log.standard(
@@ -2774,6 +2803,45 @@ private:
         doc.recovery_verified = true;
     }
 
+    file_lock_ptr acquire_recovery_write_lock(const char* path, abort_callback& abort) {
+#if defined(FB2K_ENABLE_TEST_PROBES)
+        if (m_recovery_fault == recovery_test_fault::finalize_lock_cancel) {
+            // The disposable probe really holds a cooperating SDK read lock,
+            // observes the pending write request, and cancels that same SDK
+            // acquisition. No target is touched by the test's lock holder.
+            auto manager = file_lock_manager::get();
+            auto reader = manager->acquire_read(path, abort);
+            abort_callback_impl cancelled;
+            std::atomic_bool contended{false};
+            std::thread canceller([&] {
+                try {
+                    for (unsigned attempt = 0; attempt < 150; ++attempt) {
+                        if (reader->is_release_requested()) {
+                            contended.store(true);
+                            break;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    }
+                } catch (...) { /* A missing observation fails the probe. */ }
+                cancelled.abort();
+            });
+            try {
+                manager->acquire_write(path, cancelled);
+                canceller.join();
+                throw pfc::exception("TEST-PROBE recovery lock unexpectedly acquired");
+            } catch (const exception_aborted&) {
+                if (canceller.joinable()) canceller.join();
+                m_recovery_lock_cancel_verified = contended.load();
+                throw;
+            } catch (...) {
+                if (canceller.joinable()) canceller.join();
+                throw;
+            }
+        }
+#endif
+        return file_lock_manager::get()->acquire_write(path, abort);
+    }
+
     // Only called under all required SDK write locks, whether still held by
     // commit() or reacquired by the separate finalization recovery worker.
     void rollback_from_backups(const std::vector<size_t>& order) noexcept {
@@ -2864,13 +2932,66 @@ private:
 #if defined(FB2K_ENABLE_TEST_PROBES)
     bool m_diagnostic_fail_after_first_install = false;
     recovery_test_fault m_recovery_fault = recovery_test_fault::none;
+    bool m_recovery_reentry_verified = false;
+    bool m_recovery_lock_cancel_verified = false;
     projection_benchmark_metrics m_benchmark;
 #endif
 };
 
 std::shared_ptr<virtual_edit_session> g_active_session;
 bool g_building_shadow_context_menu = false;
-bool g_finish_prompt_visible = false;
+std::weak_ptr<virtual_edit_session> g_finish_prompt_session;
+// These command entry points run on the foobar main thread. A modal worker
+// pumps messages; a non-null pending session alone is not an execution fence.
+bool g_virtual_command_busy = false;
+#if defined(FB2K_ENABLE_TEST_PROBES)
+size_t g_rejected_virtual_commands = 0;
+#endif
+
+class virtual_command_scope {
+public:
+    virtual_command_scope() : m_owns(!g_virtual_command_busy) {
+        if (m_owns) g_virtual_command_busy = true;
+#if defined(FB2K_ENABLE_TEST_PROBES)
+        else ++g_rejected_virtual_commands;
+#endif
+    }
+    virtual_command_scope(const virtual_command_scope&) = delete;
+    virtual_command_scope& operator=(const virtual_command_scope&) = delete;
+    ~virtual_command_scope() { release(); }
+    explicit operator bool() const { return m_owns; }
+    void release() {
+        if (!m_owns) return;
+        g_virtual_command_busy = false;
+        m_owns = false;
+    }
+private:
+    bool m_owns;
+};
+
+void release_active_session(const std::shared_ptr<virtual_edit_session>& expected) {
+    // Only the owning command may retire its exact session. Keep it attached
+    // through cleanup; never move/reset another reentrant or later session.
+    if (!expected || g_active_session != expected) return;
+    expected->cleanup_for_completion();
+    if (g_active_session == expected) g_active_session.reset();
+}
+
+#if defined(FB2K_ENABLE_TEST_PROBES)
+bool verify_recovery_command_fence(const virtual_edit_session* expected, metadb_handle_list_cref selection) {
+    if (!g_virtual_command_busy || g_active_session.get() != expected) return false;
+    const auto rejected = g_rejected_virtual_commands;
+    // Call the actual production entry points while finalization owns the
+    // session, including shutdown. They must return without dialogs or cleanup.
+    begin_virtual_edit_session(selection);
+    edit_virtual_timing(selection);
+    review_virtual_edit_session();
+    discard_virtual_edit_session(true);
+    shutdown_virtual_edit_session();
+    return g_virtual_command_busy && g_active_session.get() == expected &&
+        g_rejected_virtual_commands == rejected + 5;
+}
+#endif
 
 class shadow_menu_scope {
 public:
@@ -2901,23 +3022,32 @@ void show_transaction_failure(
     const char* heading) {
     pfc::string_formatter message;
     message << heading << "\n\n" << session->error().c_str() << "\n\n";
+    if (session->recovery_required()) {
+        message << "CRITICAL: Metadata Isolation could not confirm complete recovery. "
+                   "Do not modify the affected files further. No automatic restore will run on restart.\n\n"
+                   "Recovery folder (preserved where available):\n" << session->recovery_directory().c_str()
+                << "\n\nKeep this folder until recovery has been verified.";
+        // A genuine accessible Win32 modal warning. Keep command ownership
+        // until it is dismissed; never report an uncertain restore as cancel.
+        pfc::stringcvt::string_wide_from_utf8 wide(message);
+        MessageBoxW(core_api::get_main_window(), wide,
+            L"Metadata Isolation - Recovery required", MB_OK | MB_ICONERROR);
+        return;
+    }
     if (!session->originals_touched()) {
         message << "The failure occurred before an original file was changed.";
     } else if (session->rollback_succeeded()) {
         message << "The operation failed and the original files were restored.";
     } else {
-        message << "CRITICAL: Metadata Isolation could not confirm complete recovery. "
-                   "Do not modify the affected files further. No automatic restore will run on restart.\n\n"
-                   "Recovery data retained in:\n" << session->recovery_directory().c_str()
-                << "\n\nKeep this folder until recovery has been verified.";
+        message << "The operation may have changed original files. Review its final state before continuing.";
     }
     popup_message::g_show(message, "Metadata Isolation");
 }
 
 void show_finish_virtual_edit_prompt() {
-    if (g_finish_prompt_visible || !g_active_session) return;
-    g_finish_prompt_visible = true;
+    if (!g_active_session || g_finish_prompt_session.lock() == g_active_session) return;
     const std::weak_ptr<virtual_edit_session> expected_session = g_active_session;
+    g_finish_prompt_session = expected_session;
     popup_message_v3::query_t query;
     query.title = "Metadata Isolation - Finish virtual edit";
     query.msg =
@@ -2929,9 +3059,10 @@ void show_finish_virtual_edit_prompt() {
     query.icon = popup_message_v3::iconQuestion;
     query.wndParent = core_api::get_main_window();
     query.reply = fb2k::makeCompletionNotify([expected_session](unsigned response) {
-        g_finish_prompt_visible = false;
         const auto expected = expected_session.lock();
-        if (!expected || g_active_session != expected) return;
+        if (!expected || g_finish_prompt_session.lock() != expected) return;
+        g_finish_prompt_session.reset();
+        if (g_active_session != expected) return;
         if ((response & popup_message_v3::buttonOK) != 0) {
             review_virtual_edit_session();
         } else {
@@ -2941,7 +3072,8 @@ void show_finish_virtual_edit_prompt() {
     try {
         query.show();
     } catch (...) {
-        g_finish_prompt_visible = false;
+        if (g_finish_prompt_session.lock() == expected_session.lock())
+            g_finish_prompt_session.reset();
         throw;
     }
 }
@@ -3169,7 +3301,7 @@ bool capture_virtual_shadow_write(
 }
 
 bool virtual_edit_session_pending() {
-    return g_active_session != nullptr;
+    return g_virtual_command_busy || g_active_session != nullptr;
 }
 
 bool virtual_shadow_menu_building() {
@@ -3177,6 +3309,8 @@ bool virtual_shadow_menu_building() {
 }
 
 void begin_virtual_edit_session(metadb_handle_list_cref selection) {
+    virtual_command_scope command_scope;
+    if (!command_scope) return;
     if (g_active_session) {
         popup_message::g_show(
             "A virtual metadata operation is already in progress. Finish or cancel it before "
@@ -3226,17 +3360,34 @@ void begin_virtual_edit_session(metadb_handle_list_cref selection) {
         manager->win32_run_menu_popup(core_api::get_main_window(), nullptr);
         session->record_command_duration(
             runtime_elapsed_us(command_begin), "RETURNED");
+        // The SDK completion can be synchronous. The menu operation is
+        // complete; transfer to the exact pending-session prompt owner.
+        command_scope.release();
         show_finish_virtual_edit_prompt();
     } catch (const std::exception& error) {
+        // A synchronous completion may already have retired this exact
+        // session before query.show() reports an exception. Never overwrite
+        // its terminal outcome or retire a later session.
+        if (g_active_session != session) return;
         session->record_command_duration(
             runtime_elapsed_us(command_begin), "FAILED");
-        discard_virtual_edit_session(false);
-        session->finish_logging("REJECTED", "COMMAND_INVOCATION_FAILED");
-        show_error("The isolated context menu could not be opened.", error.what());
+        if (session->recovery_required() || session->originals_touched()) {
+            show_transaction_failure(session, "The isolated metadata command failed.");
+            release_active_session(session);
+            session->finish_logging(session->recovery_required() ? "ROLLBACK_FAILED" :
+                session->rollback_succeeded() ? "FAILED_AND_ROLLED_BACK" : "REJECTED",
+                session->primary_reason());
+        } else {
+            release_active_session(session);
+            session->finish_logging("REJECTED", "COMMAND_INVOCATION_FAILED");
+            show_error("The isolated context menu could not be opened.", error.what());
+        }
     }
 }
 
 void edit_virtual_timing(metadb_handle_list_cref selection) {
+    virtual_command_scope command_scope;
+    if (!command_scope) return;
     if (g_active_session) {
         popup_message::g_show(
             "A projected-shadow session is already pending. Review or discard it first.",
@@ -3383,6 +3534,8 @@ void edit_virtual_timing(metadb_handle_list_cref selection) {
 }
 
 void review_virtual_edit_session() {
+    virtual_command_scope command_scope;
+    if (!command_scope) return;
     const auto session = g_active_session;
     if (!session) {
         popup_message::g_show("No virtual metadata operation is awaiting completion.", "Metadata Isolation");
@@ -3399,19 +3552,19 @@ void review_virtual_edit_session() {
         core_api::get_main_window(),
         "Validating virtual metadata changes");
     if (!completed) {
-        discard_virtual_edit_session(false);
+        release_active_session(session);
         session->finish_logging("CANCELLED", "COMMAND_CANCELLED");
         popup_message::g_showToast("Virtual metadata operation canceled. Original files unchanged.");
         return;
     }
     if (!session->error().empty()) {
         show_transaction_failure(session, "The virtual changes could not be validated safely.");
-        discard_virtual_edit_session(false);
+        release_active_session(session);
         session->finish_logging("REJECTED", session->primary_reason());
         return;
     }
     if (!session->has_changes()) {
-        discard_virtual_edit_session(false);
+        release_active_session(session);
         session->finish_logging("NO_CHANGE", "COMMAND_NO_CHANGE");
         popup_message::g_showToast("No virtual metadata changes were found. Original files unchanged.");
         return;
@@ -3423,7 +3576,7 @@ void review_virtual_edit_session() {
                 << "\n\nNo unsafe or unsupported changes were written. "
                    "Original files are unchanged.";
         popup_message::g_show(message, "Metadata Isolation - Rejected");
-        discard_virtual_edit_session(false);
+        release_active_session(session);
         session->finish_logging("REJECTED", session->primary_reason());
         return;
     }
@@ -3440,7 +3593,7 @@ void review_virtual_edit_session() {
         "Applying virtual metadata safely");
     if (!session->committed()) {
         show_transaction_failure(session, "The virtual metadata operation failed.");
-        discard_virtual_edit_session(false);
+        release_active_session(session);
         const char* outcome = session->rollback_failed() ||
                 (session->originals_touched() && !session->rollback_succeeded()) ?
             "ROLLBACK_FAILED" :
@@ -3451,7 +3604,7 @@ void review_virtual_edit_session() {
 
     if (!session->finalize_after_commit()) {
         show_transaction_failure(session, "The virtual metadata refresh failed.");
-        discard_virtual_edit_session(false);
+        release_active_session(session);
         const char* outcome = session->rollback_failed() ?
             "ROLLBACK_FAILED" :
             session->rollback_succeeded() ? "FAILED_AND_ROLLED_BACK" : "REJECTED";
@@ -3471,7 +3624,7 @@ void review_virtual_edit_session() {
                 log_flag("skipped_original_values_retained", true),
             });
     }
-    discard_virtual_edit_session(false);
+    release_active_session(session);
     session->finish_logging(
         skipped == 0 ? "SUCCESS" : "SUCCESS_WITH_SKIPPED_CHANGES");
     if (skipped != 0) {
@@ -3497,18 +3650,28 @@ void review_virtual_edit_session() {
 }
 
 void discard_virtual_edit_session(bool notify_user) {
-    auto session = std::move(g_active_session);
-    g_active_session.reset();
-    if (session) {
-        session->cleanup_for_completion();
-        if (notify_user) {
-            session->finish_logging("CANCELLED", "COMMAND_CANCELLED");
+    virtual_command_scope command_scope;
+    if (!command_scope) return;
+    const auto session = g_active_session;
+    if (!session) return;
+    // Only an idle pending session can be discarded. In case an exceptional
+    // prior command left an uncertain state, retain recovery and tell the truth.
+    const bool uncertain = session->recovery_required();
+    const bool touched = session->originals_touched();
+    if (notify_user) {
+        if (uncertain || touched) {
+            show_transaction_failure(session, "The virtual metadata session could not be canceled as an unchanged edit.");
+        } else {
+            popup_message::g_show(
+                "The virtual metadata operation was canceled. Original files are unchanged.",
+                "Metadata Isolation");
         }
     }
+    release_active_session(session);
     if (notify_user) {
-        popup_message::g_show(
-            "The virtual metadata operation was canceled. Original files are unchanged.",
-            "Metadata Isolation");
+        if (uncertain) session->finish_logging("ROLLBACK_FAILED", "ROLLBACK_FAILED");
+        else if (session->rollback_succeeded()) session->finish_logging("FAILED_AND_ROLLED_BACK", session->primary_reason());
+        else if (!touched) session->finish_logging("CANCELLED", "COMMAND_CANCELLED");
     }
 }
 
@@ -3591,6 +3754,11 @@ bool run_virtual_edit_session_diagnostic(
     bool fail_after_first_install,
     bool apply_supported_changes,
     recovery_test_fault fault) {
+    virtual_command_scope command_scope;
+    if (!command_scope || g_active_session) {
+        report = "error=Another virtual command owns the session\n";
+        return false;
+    }
     pfc::string_formatter output;
     auto session = std::make_shared<virtual_edit_session>(selection);
     session->diagnostic_fail_after_first_install(fail_after_first_install);
@@ -3655,7 +3823,14 @@ bool run_virtual_edit_session_diagnostic(
                 "Diagnostic: commit projected shadows");
         }
         if (session->committed()) {
+            const bool finalization_probe = fault == recovery_test_fault::finalize_failure ||
+                fault == recovery_test_fault::finalize_changed ||
+                fault == recovery_test_fault::finalize_lock_cancel;
+            if (finalization_probe) g_active_session = session;
             session->finalize_after_commit();
+            if (fault == recovery_test_fault::finalize_changed && session->recovery_required())
+                show_transaction_failure(session, "The virtual metadata refresh failed.");
+            if (finalization_probe) release_active_session(session);
         }
         output << "diagnostic_committed=" << (session->committed() ? "true" : "false") << "\n";
         if (!session->error().empty()) output << "error=" << session->error().c_str() << "\n";
@@ -3665,6 +3840,7 @@ bool run_virtual_edit_session_diagnostic(
         report = output;
         return committed;
     } catch (const std::exception& error) {
+        release_active_session(session);
         output << "error=" << error.what() << "\ndiagnostic_committed=false\n";
         finish_diagnostic_logging(session, false);
         session->append_recovery_diagnostic(output);
@@ -3677,6 +3853,11 @@ bool run_virtual_projection_benchmark_diagnostic(
     metadb_handle_list_cref selection,
     bool complete_transaction,
     pfc::string_base& report) {
+    virtual_command_scope command_scope;
+    if (!command_scope || g_active_session) {
+        report = "error=Another virtual command owns the session\n";
+        return false;
+    }
     pfc::string_formatter output;
     IO_COUNTERS io_before = {};
     GetProcessIoCounters(GetCurrentProcess(), &io_before);
@@ -3794,6 +3975,11 @@ bool begin_virtual_edit_session_diagnostic(
     metadb_handle_list_cref selection,
     const char* context_command_name,
     pfc::string_base& report) {
+    virtual_command_scope command_scope;
+    if (!command_scope || g_active_session) {
+        report = "error=Another virtual command owns the session\n";
+        return false;
+    }
     pfc::string_formatter output;
     if (g_active_session) {
         output << "diagnostic_started=false\nerror=A projected-shadow session is already pending\n";
@@ -3837,7 +4023,7 @@ bool begin_virtual_edit_session_diagnostic(
         report = output;
         return true;
     } catch (const std::exception& error) {
-        g_active_session.reset();
+        release_active_session(session);
         output << "diagnostic_started=false\nerror=" << error.what() << "\n";
         report = output;
         return false;
@@ -3845,6 +4031,11 @@ bool begin_virtual_edit_session_diagnostic(
 }
 
 bool finish_virtual_edit_session_diagnostic(bool commit, pfc::string_base& report) {
+    virtual_command_scope command_scope;
+    if (!command_scope) {
+        report = "error=Another virtual command owns the session\n";
+        return false;
+    }
     pfc::string_formatter output;
     const auto session = g_active_session;
     if (!session) {
@@ -3885,12 +4076,12 @@ bool finish_virtual_edit_session_diagnostic(bool commit, pfc::string_base& repor
         const bool committed = session->committed();
         output << "diagnostic_committed=" << (committed ? "true" : "false") << "\n";
         if (!session->error().empty()) output << "error=" << session->error().c_str() << "\n";
-        discard_virtual_edit_session(false);
+        release_active_session(session);
         report = output;
         finish_diagnostic_logging(session, committed);
         return committed;
     } catch (const std::exception& error) {
-        discard_virtual_edit_session(false);
+        release_active_session(session);
         output << "error=" << error.what() << "\ndiagnostic_committed=false\n";
         report = output;
         finish_diagnostic_logging(session, false);
@@ -3903,6 +4094,11 @@ bool run_virtual_timing_diagnostic(
     bool commit,
     pfc::string_base& report,
     bool fail_after_first_install) {
+    virtual_command_scope command_scope;
+    if (!command_scope || g_active_session) {
+        report = "error=Another virtual command owns the session\n";
+        return false;
+    }
     pfc::string_formatter output;
     metadb_handle_list selection;
     for (const auto& request : requests) selection.add_item(request.target);
@@ -3944,6 +4140,11 @@ bool run_virtual_timing_diagnostic(
 bool begin_virtual_timing_diagnostic(
     const std::vector<virtual_timing_edit_request>& requests,
     pfc::string_base& report) {
+    virtual_command_scope command_scope;
+    if (!command_scope || g_active_session) {
+        report = "error=Another virtual command owns the session\n";
+        return false;
+    }
     pfc::string_formatter output;
     if (g_active_session) {
         output << "diagnostic_started=false\nerror=A virtual session is already pending\n";
@@ -3980,6 +4181,11 @@ bool begin_virtual_timing_diagnostic(
 }
 
 bool finish_virtual_timing_diagnostic(bool commit, pfc::string_base& report) {
+    virtual_command_scope command_scope;
+    if (!command_scope) {
+        report = "error=Another virtual command owns the session\n";
+        return false;
+    }
     pfc::string_formatter output;
     const auto session = g_active_session;
     if (!session || !session->timing_prepared()) {
@@ -4005,11 +4211,11 @@ bool finish_virtual_timing_diagnostic(bool commit, pfc::string_base& report) {
         const bool committed = session->committed();
         output << "diagnostic_committed=" << (committed ? "true" : "false") << "\n";
         if (!session->error().empty()) output << "error=" << session->error().c_str() << "\n";
-        discard_virtual_edit_session(false);
+        release_active_session(session);
         report = output;
         return committed;
     } catch (const std::exception& error) {
-        discard_virtual_edit_session(false);
+        release_active_session(session);
         output << "error=" << error.what() << "\ndiagnostic_committed=false\n";
         report = output;
         return false;

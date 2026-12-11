@@ -105,6 +105,7 @@ enum class probe_mode {
     run_r4_foreign_target,
     run_r4_finalize_changed,
     run_r4_finalize_failure,
+    run_r4_finalize_lock_cancel,
     run_production_shadow_partial_style,
     run_production_shadow_partial_style_strict,
     run_production_shadow_partial_style_blocking,
@@ -299,6 +300,7 @@ bool parse_probe_mode(const char* token, probe_mode& mode) {
         { "/metadata-isolation-probe-r4-foreign-target", probe_mode::run_r4_foreign_target },
         { "/metadata-isolation-probe-r4-finalize-changed", probe_mode::run_r4_finalize_changed },
         { "/metadata-isolation-probe-r4-finalize-failure", probe_mode::run_r4_finalize_failure },
+        { "/metadata-isolation-probe-r4-finalize-lock-cancel", probe_mode::run_r4_finalize_lock_cancel },
         { "/metadata-isolation-probe-production-shadow-partial-style", probe_mode::run_production_shadow_partial_style },
         { "/metadata-isolation-probe-production-shadow-partial-style-strict", probe_mode::run_production_shadow_partial_style_strict },
         { "/metadata-isolation-probe-production-shadow-partial-style-blocking", probe_mode::run_production_shadow_partial_style_blocking },
@@ -1255,6 +1257,7 @@ public:
                   m_mode == probe_mode::run_r4_foreign_target ||
                   m_mode == probe_mode::run_r4_finalize_changed ||
                   m_mode == probe_mode::run_r4_finalize_failure ||
+                   m_mode == probe_mode::run_r4_finalize_lock_cancel ||
                  m_mode == probe_mode::run_production_shadow_partial_style ||
                  m_mode == probe_mode::run_production_shadow_partial_style_strict ||
                  m_mode == probe_mode::run_production_shadow_partial_style_blocking ||
@@ -1414,6 +1417,7 @@ public:
                 case probe_mode::run_r4_foreign_target:
                 case probe_mode::run_r4_finalize_changed:
                 case probe_mode::run_r4_finalize_failure:
+                case probe_mode::run_r4_finalize_lock_cancel:
                     command = "Research: Set projected shadow TITLE"; break;
                 case probe_mode::run_production_shadow_partial_style:
                 case probe_mode::run_production_shadow_partial_style_strict:
@@ -1552,6 +1556,7 @@ public:
                 case probe_mode::run_r4_foreign_target: r4_fault = recovery_test_fault::foreign_target; break;
                 case probe_mode::run_r4_finalize_changed: r4_fault = recovery_test_fault::finalize_changed; break;
                 case probe_mode::run_r4_finalize_failure: r4_fault = recovery_test_fault::finalize_failure; break;
+                case probe_mode::run_r4_finalize_lock_cancel: r4_fault = recovery_test_fault::finalize_lock_cancel; break;
                 default: break;
                 }
                 const bool committed = persistent
@@ -1563,7 +1568,8 @@ public:
                         diagnostic,
                         (r4_fault != recovery_test_fault::none &&
                             r4_fault != recovery_test_fault::finalize_changed &&
-                            r4_fault != recovery_test_fault::finalize_failure) ||
+                            r4_fault != recovery_test_fault::finalize_failure &&
+                            r4_fault != recovery_test_fault::finalize_lock_cancel) ||
                         m_mode == probe_mode::run_production_shadow_rollback ||
                         m_mode == probe_mode::run_production_shadow_phase10_unicode_rollback ||
                         m_mode == probe_mode::run_production_shadow_partial_style_rollback ||
